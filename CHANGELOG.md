@@ -69,10 +69,8 @@ different backend runs the core unchanged on a different layer (see
   design spec in `specs/active/`. The npm package ships `README.md`,
   `docs/API.md`, `CHANGELOG.md` and `llms.txt`. `pnpm test:package` fails when
   one is missing or when `llms.txt` links a shipped file by URL.
-- **Release checks (internal).** `pnpm test:package` installs the packed tarball
-  in a clean project and type-checks a consumer that uses every export;
-  `typecheck:ci` covers tests and the example; the 7-day release age now lives
-  in `pnpm-workspace.yaml`, the only place pnpm 10 reads it.
+- **Release checks (internal).** CI installs and type-checks the packed tarball
+  as a consumer, and pnpm enforces the 7-day release age.
 
 ### Known gaps
 

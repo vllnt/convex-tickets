@@ -392,6 +392,7 @@ if (gaps.length > 0) {
 const dir = mkdtempSync(join(tmpdir(), "consumer-"));
 let step = "build";
 try {
+  rmSync(join(ROOT, "dist"), { recursive: true, force: true });
   execFileSync(join(ROOT, "node_modules/.bin/tsc"), ["--project", "tsconfig.build.json"], {
     cwd: ROOT,
     stdio: "inherit",
@@ -405,6 +406,8 @@ try {
     name: "consumer",
     private: true,
     type: "module",
+    // The repo's pnpm, so the release-age setting is read as in the repo.
+    packageManager: pkg.packageManager,
     dependencies: { [NAME]: `file:./${tarball}`, convex: pin("convex") },
     devDependencies: {
       "convex-test": pin("convex-test"),
