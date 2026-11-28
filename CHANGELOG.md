@@ -17,7 +17,10 @@ listed.
   six fixed categories (`backlog`, `unstarted`, `started`, `waiting`, `done`,
   `canceled`), a requester, an optional holder, typed flat fields and a typed
   result. Seven sandboxed tables: `queues`, `tickets`, `leases`, `messages`,
-  `links`, `transitions` and `config`.
+  `links`, `transitions` and `config`. A ticket has a `priority` (0 urgent to 4,
+  default 2; "claim next" takes the lowest number, then the oldest), an optional
+  `subjectRef` and `parentId`, and links (`blocks`, `duplicates`, `relates`, and
+  external refs that `listByRef` reads). `search` is a title search.
 - **Queues.** `defineQueue` and `Tickets.sync`: states, fields, result fields
   and policy per queue. `sync` is additive: a state keeps its category, a used
   state cannot be dropped, a field cannot be removed or retyped. A queue with no
@@ -61,10 +64,10 @@ listed.
 - **Host hook.** `onEvent`, stored as a function handle and scheduled after
   every transition with a `ticketEvent` payload: one event per transition, with
   a `seq`. Delivery order is not guaranteed; the host orders by `seq`.
-- **Typed client.** `Tickets<Q>`, `defineQueue`, `isIn`, and result unions
-  (`ClaimResult`, `ReplyResult`, `HandoffResult`, `MoveResult`). Field and state
-  names are checked at compile time and again against the stored queue
-  definition at runtime.
+- **Typed client.** `Tickets<Q>` (with its `isIn` method), `defineQueue`, and
+  result unions (`ClaimResult`, `ReplyResult`, `HandoffResult`, `MoveResult`).
+  Field and state names are checked at compile time and again against the stored
+  queue definition at runtime.
 - **Presets** (`@vllnt/convex-tickets/presets`): `agentQueue`, `deskQueue` and
   `projectQueue`.
 - **Agent tools** (`@vllnt/convex-tickets/tools`): `ticketTools` returns eight
@@ -92,7 +95,10 @@ listed.
   component checks only a caller's relation to a ticket (holder, requester,
   claim number).
 - The publish workflow uses npm trusted publishing with provenance and holds no
-  npm token; nothing is published from a local machine.
+  npm token; every canary from `0.1.0-canary.544e8e7` on comes from it. The two
+  earlier versions, `0.0.0-stage` and `0.1.0-canary.a3d1f0d` (still npm
+  `latest`), were published once by hand to claim the name and have no
+  provenance.
 
 ### Known gaps
 

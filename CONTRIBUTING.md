@@ -54,7 +54,8 @@ the set.
 ## Releases
 
 Maintainers only. Every publish runs in `.github/workflows/publish.yml` with npm
-trusted publishing and provenance; nothing is published from a local machine.
+trusted publishing and provenance; nothing is published from a local machine any
+more.
 
 - Canary (`@canary`): every push to `main` publishes one; you can also run the
   workflow manually on `main`.
