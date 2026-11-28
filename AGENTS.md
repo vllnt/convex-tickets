@@ -145,8 +145,10 @@ pnpm test:coverage
 ```
 
 `pnpm test` also runs `pnpm test:package`, which checks what the npm tarball
-ships. Use `pnpm build:codegen` only when regenerating checked-in Convex
-`_generated` files and you have access to the selected Convex project.
+ships, then builds, packs and installs it in a clean project and type-checks a
+consumer that must use every export (`scripts/test-consumer.mjs`). Use
+`pnpm build:codegen` only when regenerating checked-in Convex `_generated` files
+and you have access to the selected Convex project.
 
 ## Docs sync (MANDATORY)
 

@@ -440,15 +440,15 @@ describe("sync", () => {
     expect(result.updated).toEqual(["q"]);
   });
 
-  const fieldsV1: FieldsSpec = {
+  const fieldsV1 = {
     label: { type: "string" },
     size: { type: "number" },
     kind: { type: "enum", options: ["x", "y"] },
-  };
-  const resultV1: FieldsSpec = {
+  } satisfies FieldsSpec;
+  const resultV1 = {
     outcome: { type: "enum", options: ["ok", "bad"] },
     note: { type: "string" },
-  };
+  } satisfies FieldsSpec;
   const fieldQueue = (fields: FieldsSpec, result: FieldsSpec) =>
     mount({ q: defineQueue({ fields, result }) });
 
@@ -860,9 +860,7 @@ describe("sync", () => {
     "messagesPerMinute",
   ];
   const limitsWith = (key: keyof Limits, value: number): Partial<Limits> => {
-    const limits: Partial<Limits> = {};
-    limits[key] = value;
-    return limits;
+    return { [key]: value };
   };
 
   test.each(LIMIT_KEYS)(
