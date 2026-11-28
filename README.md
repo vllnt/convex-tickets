@@ -2,6 +2,8 @@
 
 Convex component for tickets and work queues that humans and AI agents open, claim, hand off and resolve: agent boards, support desks and issue tracking.
 
+![Tickets — @vllnt/convex-tickets](https://raw.githubusercontent.com/vllnt/convex-tickets/main/.github/assets/thumbnail.png)
+
 ## For coding agents
 
 `node_modules/@vllnt/convex-tickets/` holds `docs/API.md`, `CHANGELOG.md`, `llms.txt` and the TypeScript source in `src/`, all matching the installed version. Read them before writing code against this package.
