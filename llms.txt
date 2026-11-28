@@ -2,7 +2,7 @@
 
 > Convex component for tickets and work queues that humans and AI agents open, claim, hand off and resolve: agent boards, support desks and issue tracking.
 
-A ticket has a queue, a named state mapped to one of six fixed categories (`backlog`, `unstarted`, `started`, `waiting`, `done`, `canceled`), a requester, at most one holder with a claim number (`claimSeq`, the fence), an optional lease, typed scalar fields, a typed result, blockers, a thread, a history and a scheduled host hook (one event per transition, ordered by `seq`). `claim` is one transaction: of two racing callers exactly one wins, and the loser gets a result, not an error. The component executes no work and does no auth: the host derives `actor` from its own auth and gates host moves (`assign`, `close`, `trusted`) and `view: "internal"`. Requires `convex@^1.45.0` and mounts `@convex-dev/rate-limiter` as its own child for open and message rate limits.
+A ticket has a queue, a named state mapped to one of six fixed categories (`backlog`, `unstarted`, `started`, `waiting`, `done`, `canceled`), a requester, at most one holder with a claim number (`claimSeq`, the fence), an optional lease, typed scalar fields, a typed result, blockers, a thread, a history and a scheduled host hook (one event per transition, numbered by `seq`; delivery order is not guaranteed). `claim` is one transaction: of two racing callers exactly one wins, and the loser gets a result, not an error. The component executes no work and does no auth: the host derives `actor` from its own auth and gates host moves (`assign`, `close`, `trusted`) and `view: "internal"`. Requires `convex@^1.45.0` and mounts `@convex-dev/rate-limiter` as its own child for open and message rate limits.
 
 This file, the API reference and the changelog are bundled in the npm package at `node_modules/@vllnt/convex-tickets/`, next to the source in `src/`, and match the installed version.
 
@@ -42,7 +42,7 @@ Use the `canary` tag until 0.1.0 is released: npm `latest` points at the first c
 These files are on GitHub `main` and may be newer than the installed version.
 
 - [Example queues](https://github.com/vllnt/convex-tickets/blob/main/example/convex/tickets.ts): An agent queue, a human queue, a desk queue and a project queue on one mount
-- [Example refund flow](https://github.com/vllnt/convex-tickets/blob/main/example/convex/example.ts): Open, claim, ask for input, hold on a blocker, hand off and resolve
+- [Example refund flow](https://github.com/vllnt/convex-tickets/blob/main/example/convex/example.ts): Open, claim, ask for input, hold on a blocker and resolve
 - [Example hook](https://github.com/vllnt/convex-tickets/blob/main/example/convex/hooks.ts): A host hook that records events and wakes a scripted agent
 - [Example tests](https://github.com/vllnt/convex-tickets/blob/main/example/convex/handoff_lifecycle.test.ts): End-to-end usage coverage with `convex-test`
 

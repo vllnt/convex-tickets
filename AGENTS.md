@@ -159,16 +159,16 @@ project.
 When any of these change, update the matching docs in the SAME commit (then
 `pnpm generate:llms`):
 
-| Change                                        | Update                                                     |
-| --------------------------------------------- | ---------------------------------------------------------- |
-| Mutation/query args or return types           | `docs/API.md`, README API table                            |
-| Error code added, removed or re-purposed      | `docs/API.md` (Errors), README Guardrails                  |
-| Hook payload or transition type               | `docs/API.md` (ticketEvent), README Host hook              |
-| Schema table added/removed/modified           | this file (Architecture, Ownership), README                |
-| Child component added/removed                 | README Dependencies, this file (Architecture, Conventions) |
-| Default number or preset changed              | `docs/API.md` (Defaults, Presets), README                  |
-| New feature / breaking change                 | `CHANGELOG.md`, README Features                            |
-| Security model, `trusted` flag, internal view | README Security and trust, `docs/API.md` (Security model)  |
-| Behaviour that differs from the design        | `specs/active/2026-11-27-convex-tickets.md` (Gaps)         |
-| Scope moves in or out                         | `docs/ROADMAP.md`                                          |
-| `peerDependencies.convex` range               | `llms.txt` context line, `docs/API.md` Compatibility line  |
+| Change                                        | Update                                                                         |
+| --------------------------------------------- | ------------------------------------------------------------------------------ |
+| Mutation/query args or return types           | `docs/API.md`, README API table                                                |
+| Error code added, removed or re-purposed      | `docs/API.md` (Errors), README Errors and fixes / Limits and gotchas           |
+| Hook payload or transition type               | `docs/API.md` (ticketEvent), README Common tasks (host hook)                   |
+| Schema table added/removed/modified           | this file (Architecture, Ownership), README                                    |
+| Child component added/removed                 | README Compatibility / Related packages, this file (Architecture, Conventions) |
+| Default number or preset changed              | `docs/API.md` (Defaults, Presets), README                                      |
+| New feature / breaking change                 | `CHANGELOG.md` only                                                            |
+| Security model, `trusted` flag, internal view | README Security, `docs/API.md` (Security model)                                |
+| Behaviour that differs from the design        | `specs/active/2026-11-27-convex-tickets.md` (Gaps)                             |
+| Scope moves in or out                         | `docs/ROADMAP.md`                                                              |
+| `peerDependencies.convex` range               | `llms.txt` context line, `docs/API.md` Compatibility line                      |

@@ -138,7 +138,7 @@ Exit:        any category before done -> canceled
 | `done`      | Needs a resolution. `completed` needs every required result field. Reopenable until sealed. | `resolved`    |
 | `canceled`  | No result. Never clears a blocker.                                                 | `canceled`    |
 
-A queue that declares no states gets the five defaults. A queue that declares its own must cover `unstarted`, `started`, `done` and `canceled`. The first state declared in a category is where a verb lands. `open`, `claim`, `release`, `requestInput`, `hold`, `resume`, `resolve`, `reopen` and `cancel` take an optional `to` that names another state of the right category; `move` names its target state directly.
+A queue that declares no states gets the five defaults. A queue that declares its own must cover `unstarted`, `started`, `done` and `canceled`. The first state declared in a category is where a verb lands; for `waiting`, it is the first state whose `on` fits what the ticket waits on, else the first with no `on`. `open`, `claim`, `release`, `requestInput`, `hold`, `resume`, `resolve`, `reopen` and `cancel` take an optional `to` that names another state of the right category; `move` names its target state directly.
 
 `waitingOn` is an attribute, not a category: `requester` (the requester's reply ends it), `blockers` (the last open blocker completing or being unlinked ends it; a blocker that fails or is canceled also resumes it, after a `blocker_failed` event) or `external`. `resume` by the holder or trusted host code ends any wait.
 
@@ -165,7 +165,7 @@ A layer is queue settings plus host code. It calls the client class and cannot r
 | [`renew(ctx, args)`](./docs/API.md#renewctx--ticketid-actor-claimseq-) | method | Mutation: extend the holder's lease |
 | [`release(ctx, args)`](./docs/API.md#releasectx--ticketid-actor-claimseq-trusted-to-reason-) | method | Mutation: give a started ticket back to its queue |
 | [`assign(ctx, args)`](./docs/API.md#assignctx--ticketid-actor-assignee-reason-) | method | Mutation, host move: reserve a ticket or replace the holder |
-| [`move(ctx, args)`](./docs/API.md#movectx--ticketid-actor-to-queue-claimseq-trusted-) | method | Mutation: change state inside one category, or backlog to unstarted |
+| [`move(ctx, args)`](./docs/API.md#movectx--ticketid-actor-to-queue-claimseq-trusted-) | method | Mutation: change state inside one category, or between backlog and unstarted |
 | [`requestInput(ctx, args)`](./docs/API.md#requestinputctx--ticketid-actor-claimseq-body-fields-to-queue-) | method | Mutation: ask the requester for fields; the ticket waits |
 | [`reply(ctx, args)`](./docs/API.md#replyctx--ticketid-actor-body-visibility-fields-idempotencykey-queue-) | method | Mutation: add a message; the requester's answer resumes work |
 | [`hold(ctx, args)`](./docs/API.md#holdctx--ticketid-actor-claimseq-blockers-waitingon-to-reason-) | method | Mutation: wait on blockers or on something external |
@@ -530,7 +530,7 @@ Reads return public messages. Internal notes need `view: "internal"`, which only
 | `NO_LANDING_STATE` | The queue has no state in the category the verb needs, such as no waiting state for `requestInput` | Add such a state to the queue and `sync` |
 | `UNKNOWN_FIELD` | A field or result key the queue does not declare, or a `requestInput` field it does not declare | Declare the field, then `sync` |
 | `INVALID_FIELD` | A value of the wrong type, an enum value outside `options`, a non-finite number, or (in the client) a value that is not a string, number, boolean or `null` | Send a scalar that fits the field |
-| `MISSING_FIELD` | A required field is missing or `null` at `open`, or a required result key is missing on a `completed` resolve | Pass every required key |
+| `MISSING_FIELD` | A required field is missing or `null` at `open`, or a required result key is missing on a `completed` resolve, or `null` sent for a required key in `reply`, `handoff` or `resolve` | Pass every required key |
 | `TOO_MANY_FIELDS` | A fields or result record has more than `maxFields` (50) keys | Send fewer keys |
 | `TOO_LONG` | A string is over its cap: `maxStringChars` (1,000) for titles, string fields, reasons and link parts, `maxBodyChars` (20,000) for bodies | Shorten it, or raise the limit in `limits` |
 | `FIELDS_NOT_ACCEPTED` | `reply` carried `fields` from anyone but the requester answering an input request | Send fields only in that answer, or with `handoff` |
@@ -542,11 +542,11 @@ Reads return public messages. Internal notes need `view: "internal"`, which only
 | `NOT_HOLDER` | The caller does not hold the ticket | Act as the holder, or `claim` first |
 | `NOT_REQUESTER` | `cancel` or `reopen` by a party that is not the requester, without `trusted` | Call as the requester, or from host code with `trusted: true` |
 | `HOLDER_REQUIRED` | `assign` with `assignee: null` on a started or waiting ticket | Use `release` |
-| `NOT_BLOCKED` | `hold` on blockers when none is still open | Go on without waiting, or hold with `waitingOn: "external"` |
+| `NOT_BLOCKED` | `hold` on blockers when none is still open | Go on without waiting, or call `hold` again with no `blockers` (it then waits on `external`) |
 | `NO_ESCALATION` | `escalate` on a queue with no `escalateTo` | Set `policy.escalateTo`, then `sync` |
 | `CYCLE` | A `blocks` link would close a cycle, or a ticket would block itself | Drop the link, or link the other way |
 | `GRAPH_TOO_DEEP` | The cycle check walked more than `maxGraphWalk` (200) tickets upstream | Make the blocker chain shorter |
-| `TOO_MANY_BLOCKERS` | The ticket already has `maxBlockers` (20) blockers | Resolve some blockers, or split the work |
+| `TOO_MANY_BLOCKERS` | The ticket already has `maxBlockers` (20) blockers | Unlink blockers that already completed (their links still count), or split the work |
 | `TOO_MANY_BLOCKED` | The blocker already blocks `maxBlocked` (100) tickets | Use a parent ticket instead |
 | `TOO_MANY_OPEN` | `open` or `reopen` when the requester already has `maxOpenPerRequester` (50) active tickets in the queue | Resolve or cancel some, or raise the policy value |
 | `RATE_LIMITED` | The party is over `opensPerMinute` (30, `open`) or `messagesPerMinute` (120: `reply`, `requestInput`, `resolve` with a `body`) | Retry at `error.data.retryAt` |
@@ -554,7 +554,7 @@ Reads return public messages. Internal notes need `view: "internal"`, which only
 | `reason: "TAKEN"` | `claim`: another party holds the ticket (it is started or waiting) | Claim another ticket |
 | `reason: "BLOCKED"` | `claim`: the ticket has open blockers | Wait for its `unblocked` event |
 | `reason: "RESERVED"` | `claim`: the ticket is reserved for another party (`assign`) | Claim another ticket |
-| `reason: "EMPTY"` | `claim` by `queue`: nothing is claimable | Wait for the next `unstarted` event |
+| `reason: "EMPTY"` | `claim` by `queue`: nothing is claimable | Wait for a hook event with `category: "unstarted"` in that queue |
 | `reason: "NOT_CLAIMABLE"` | `claim`: the ticket is in `backlog`, `done` or `canceled` | `move` it to `unstarted` first, or `reopen` it |
 | `reason: "MESSAGE_LIMIT"` | `reply`: the ticket has `maxMessages` messages; `escalated` says whether it moved to `escalateTo` | Open a follow-up ticket |
 | `reason: "HOP_LIMIT"` | `handoff`: the ticket made `maxHops` (6) handoffs; `escalated` as above | Resolve it, or let a person take it |
@@ -585,12 +585,12 @@ Each guardrail is a queue policy value or a mount limit with a default. All defa
 - `sync` replaces the mount config (limits, hook handle, `retentionMs`) on every call. Limits you do not pass go back to their defaults, so call it from one place with the same options. Queues missing from a call are left as they are.
 - The client methods take a mutation ctx for writes and a query or mutation ctx for reads. An action or HTTP action ctx does not type-check as `RunMutationCtx` or `RunQueryCtx` in 0.1.0: from an action, call your own mutation or query that uses the client.
 - `new Tickets(components.tickets, { onEvent: internal.x.y })` in a file that `_generated/api` also lists needs an explicit type, `Tickets<typeof queues>`, or TypeScript reports a circular type.
-- **Hook delivery order is not guaranteed. Order by `seq`.** The guarantee is one event per transition, and `seq` counts that ticket's transitions without gaps. Two transitions made in one mutation schedule two hook runs, and Convex may run them in parallel. On 2026-11-27 the example refund flow ran on a real local Convex backend: the hook got exactly one event per transition, `seq` 1 to 7 with no gap, and they arrived as 1, 3, 2, 4, 5, 6, 7. Under `convex-test`, scheduled functions run one at a time, so tests see `seq` order.
+- **Hook delivery order is not guaranteed. Order by `seq`.** The guarantee is one event per transition, and `seq` counts that ticket's transitions without gaps. Each transition schedules its own hook run with no delay, and the component does not order them, so events can arrive out of order. See [the design gaps](https://github.com/vllnt/convex-tickets/blob/main/specs/active/2026-11-27-convex-tickets.md#gaps-against-the-design).
 - The hook is scheduled, not called inline: a hook that throws cannot roll back the ticket move, and it may see a newer ticket than the one that caused the event. A mount without `onEvent` schedules nothing.
 - A queue with `leaseMs: null` has no lease timer: nothing takes a ticket back from a holder who went silent. The due time, escalation and `assign` are the only backstops.
 - Field and result values are flat scalars (string, finite number, boolean, `null`). `null` clears an optional field and is never stored; a required field cannot be cleared. A field or result key must be non-empty printable ASCII and must not start with `$` or `_`.
 - Does nothing, without an error: `assign` to the current assignee; `move` to the current state; `renew` in a queue without a lease (returns `{ expiresAt: null }`); `link` for a link that already exists (returns its id). A `reply` that is not the requester's answer to an input request only adds a message and never reopens or restarts work; the requester's answer resumes the ticket whatever its `visibility`.
-- Retention is off until you set `retentionMs`. A queue that never seals (`reopenWindowMs: null`) is never purged.
+- Retention is off until you set `retentionMs`. Only sealed tickets are purged: in a queue with `reopenWindowMs: null`, a ticket is purged only after a host `close` seals it.
 - In `convex-test`, leases, due times and seals fire only when you advance fake timers.
 - 0.1.0 has no move that edits fields after open except `reply` and `handoff`, no React entry, no CLI, no manual rank and no general agent data store.
 
@@ -605,6 +605,8 @@ Each guardrail is a queue policy value or a mount limit with a default. All defa
 ## Testing
 
 `@vllnt/convex-tickets/test` exports `register(t, name = "tickets")`, which mounts the component and its rate-limiter child in a `convex-test` instance. Run the tests in the `edge-runtime` vitest environment (`@edge-runtime/vm`), as this repository does.
+
+This assumes `convex/schema.ts`; an empty `export default defineSchema({})` is enough.
 
 ```ts
 // convex/tickets.test.ts

@@ -57,15 +57,23 @@ an action, call your own mutation or query that uses the client.
 ## Tickets class
 
 ```ts
+// convex/ticketsWithOptions.ts
 import { Tickets, defineQueue } from "@vllnt/convex-tickets";
 import { components, internal } from "./_generated/api";
 
-export const ticketsWithOptions = new Tickets(components.tickets, {
-  queues: { billing: defineQueue({ fields: { amount: { type: "number" } } }) },
-  onEvent: internal.ticketHooks.onEvent, // optional
-  limits: { opensPerMinute: 60 }, // optional
-  retentionMs: 30 * 24 * 60 * 60_000, // optional
-});
+const queues = {
+  billing: defineQueue({ fields: { amount: { type: "number" } } }),
+};
+
+export const ticketsWithOptions: Tickets<typeof queues> = new Tickets(
+  components.tickets,
+  {
+    queues,
+    onEvent: internal.ticketHooks.onEvent, // optional
+    limits: { opensPerMinute: 60 }, // optional
+    retentionMs: 30 * 24 * 60 * 60_000, // optional
+  },
+);
 ```
 
 | Option        | Type                | Description                                                            |
@@ -106,6 +114,10 @@ export const eng = defineQueue({
 | `fields` | `Record<key, { type: "string" \| "number" \| "boolean", required? } \| { type: "enum", options, required? }>`               |
 | `result` | Same shape as `fields`. Checked when a ticket resolves                                                                      |
 | `policy` | See below                                                                                                                   |
+
+A verb lands in the first state of the category it needs. For `waiting`, that is
+the first state whose `on` fits what the ticket waits on, else the first with no
+`on`.
 
 A queue that declares its own states must cover `unstarted`, `started`, `done`
 and `canceled`. `backlog` and `waiting` are optional. A verb that needs a
@@ -215,11 +227,10 @@ Read one ticket. **Returns:** `TicketDetail | null`.
 `view: "internal"` includes internal notes. `queue` throws `WRONG_QUEUE` on a
 mismatch. Page older messages with `listMessages`.
 
-`links` holds the links whose `ticketId` is this ticket, except `blocks` links:
-the ones where this ticket waits are in `blockers`, and the ones where it blocks
-others are not returned. Links other tickets made to this one (an incoming
-`relates` or `duplicates`) are not in `links`; find them with `listByRef` or
-from the other ticket.
+`links` holds up to 100 links whose `ticketId` is this ticket, of every
+relation. For `blocks`, these are the tickets this one blocks. The tickets it
+waits on are in `blockers`. No read returns links other tickets made to this one
+(an incoming `relates` or `duplicates`): read them from the other ticket.
 
 `BlockerView` is
 `{ linkId, ticketId, state, category, resolution?, completed }`. `completed` is
@@ -387,7 +398,8 @@ Pass a `started` ticket on. Needs `toQueue`, `toParty` or both, else
   this ticket away twice in its last 50 transitions (`PING_PONG`). The ticket
   then escalates once, if its queue has `escalateTo`. When it does not escalate
   (no `escalateTo`, or already escalated), the refusal is recorded as a
-  `guardrail_tripped` transition and the ticket does not change.
+  `guardrail_tripped` transition, and state, holder, fields and `claimSeq` stay
+  the same.
 
 **Returns:** `HandoffResult`.
 
@@ -589,13 +601,11 @@ The event carries no message bodies and no fields. Call `get` for those.
 cannot roll back the ticket move, and it may see a newer ticket than the one
 that caused the event. The guarantee is one event per transition, with a `seq`
 that counts that ticket's transitions without gaps. **Delivery order is not
-guaranteed: order by `seq`.** Two transitions made in one mutation schedule two
-hook runs, and Convex may run them in parallel. On 2026-11-27 the example refund
-flow ran on a real local Convex backend. The hook got exactly one event per
-transition, `seq` 1 to 7, and they arrived as `opened` (1), `input_requested`
-(3), `claimed` (2), `input_provided` (4), `held` (5), `resumed` (6), `resolved`
-(7). Under `convex-test`, scheduled functions run one at a time, so tests see
-`seq` order. A mount without `onEvent` schedules nothing.
+guaranteed: order by `seq`.** Each transition schedules its own hook run with no
+delay, and the component does not order them, so events can arrive out of order.
+See
+[the design gaps](https://github.com/vllnt/convex-tickets/blob/main/specs/active/2026-11-27-convex-tickets.md#gaps-against-the-design).
+A mount without `onEvent` schedules nothing.
 
 ### Transition types
 
@@ -908,6 +918,9 @@ ticket back from a holder who went silent there. The due time, escalation and
 `assign` are the only backstops.
 
 ## Testing
+
+This assumes `convex/schema.ts`; an empty `export default defineSchema({})` is
+enough.
 
 ```ts
 /// <reference types="vite/client" />
