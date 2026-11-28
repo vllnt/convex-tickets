@@ -1,11 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.0] - 2026-11-28
 
-First version, `0.1.0`. Canary only: it is meant for the `canary` tag, not
-`latest`, and is not published yet. The stable `0.1.0` waits until a second,
-different backend runs the core unchanged on a different layer (see
-`docs/ROADMAP.md`). Nothing here is published as a stable release yet.
+First version. Canary builds of `0.1.0` are published under the npm `canary` tag
+(install `@vllnt/convex-tickets@canary`); npm `latest` still points at the first
+canary build, so a plain install gets an outdated build. The stable `0.1.0` is
+not released yet and waits on the owner: it is held until a second, different
+backend runs the core unchanged on a different layer, under the stop rule in
+`docs/ROADMAP.md`. Internal work (CI, 100% test coverage, docs and package
+checks, manual dependency updates, a canary on every push to `main`) is not
+listed.
 
 ### Added
 
@@ -36,10 +40,12 @@ different backend runs the core unchanged on a different layer (see
 - **Guardrails.** Hop limit, ping-pong check, message cap, per-requester open
   cap, per-party rate limits (through `@convex-dev/rate-limiter`), blocker caps,
   idempotency keys on `open` and `reply`. Expected refusals are results; every
-  other failure is a coded `ConvexError` (`ERROR_CODES`, 32 codes). A refusal
-  that does not escalate is recorded as a `guardrail_tripped` transition. The
-  graph limits (`maxBlockers`, `maxBlocked`, `maxGraphWalk`) have ceilings
-  (`LIMIT_CEILINGS`).
+  other failure is a coded `ConvexError` (`ERROR_CODES`, 32 codes), including a
+  `paginationOpts.numItems` that is not an integer of 1 or more on `list`,
+  `listMessages`, `listTransitions` and `listByRef` (`INVALID_ARGUMENT`). A
+  refusal that does not escalate is recorded as a `guardrail_tripped`
+  transition; the ticket stays as it was. The graph limits (`maxBlockers`,
+  `maxBlocked`, `maxGraphWalk`) have ceilings (`LIMIT_CEILINGS`).
 - **Escalation.** `escalateTo` per queue, used by the hop limit, the ping-pong
   check, the message cap, repeated lease expiry and an optional due-time
   escalation. Every automatic escalation (a refused handoff, a reached message
@@ -47,7 +53,11 @@ different backend runs the core unchanged on a different layer (see
   `escalatedAt` guard); the `escalate` call still works.
 - **Timers and retention.** Lease expiry, due time and seal timers, each one
   scheduled function that does nothing when its value no longer matches. A daily
-  purge cron deletes sealed tickets older than `retentionMs` (off by default).
+  purge cron deletes sealed tickets older than `retentionMs` (off by default),
+  with their messages, history and links. In a queue with
+  `reopenWindowMs: null`, a ticket is purged only after a host `close` seals it.
+  Purging a blocker that ended without completing frees its live dependents
+  (`openBlockers` drops; at 0 an `unblocked` or `resumed` transition).
 - **Host hook.** `onEvent`, stored as a function handle and scheduled after
   every transition with a `ticketEvent` payload: one event per transition, with
   a `seq`. Delivery order is not guaranteed; the host orders by `seq`.
@@ -59,7 +69,9 @@ different backend runs the core unchanged on a different layer (see
   `projectQueue`.
 - **Agent tools** (`@vllnt/convex-tickets/tools`): `ticketTools` returns eight
   tools (`open`, `list`, `get`, `claim`, `reply`, `requestInput`, `handoff`,
-  `resolve`) with the acting party bound by the host.
+  `resolve`) with the acting party bound by the host. The `list` tool pages 20
+  tickets by default and caps `numItems` at 100 (title search too); a `numItems`
+  that is not an integer of 1 or more throws `INVALID_ARGUMENT`.
 - **Test helper** (`@vllnt/convex-tickets/test`): `register` mounts the
   component and its rate-limiter child in `convex-test`.
 - **Example app.** The refund flow with an agent queue and a human queue, a desk
@@ -67,10 +79,20 @@ different backend runs the core unchanged on a different layer (see
   hook. Covered end to end under `convex-test`.
 - **Docs.** `README.md`, `docs/API.md`, `llms.txt`, `docs/ROADMAP.md` and the
   design spec in `specs/active/`. The npm package ships `README.md`,
-  `docs/API.md`, `CHANGELOG.md` and `llms.txt`. `pnpm test:package` fails when
-  one is missing or when `llms.txt` links a shipped file by URL.
-- **Release checks (internal).** CI installs and type-checks the packed tarball
-  as a consumer, and pnpm enforces the 7-day release age.
+  `docs/API.md`, `CHANGELOG.md` and `llms.txt` next to `dist` and `src`.
+- **Compatibility.** Peer dependency `convex@^1.45.0`. `engines.node` is `>=20`
+  (Node 22 or newer with `convex` 1.49 and later, which require it). ESM only.
+  One runtime dependency, `@convex-dev/rate-limiter` (`^0.4.3`), mounted as the
+  component's own child.
+
+### Security
+
+- The component does no auth. The host derives `actor` from its own auth and
+  gates `assign`, `close`, the `trusted` flag and `view: "internal"`; the
+  component checks only a caller's relation to a ticket (holder, requester,
+  claim number).
+- The publish workflow uses npm trusted publishing with provenance and holds no
+  npm token; nothing is published from a local machine.
 
 ### Known gaps
 
