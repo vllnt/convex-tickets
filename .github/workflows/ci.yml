@@ -62,7 +62,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Enforces the 100% coverage gate (thresholds live in vitest.config.mts).
       - run: pnpm test:coverage
-      - run: bash scripts/test-check-package-contents.sh
 
   build:
     name: Build
@@ -79,3 +78,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # Tests the tarball content check's success and failure paths.
+      - run: bash scripts/test-check-package-contents.sh
