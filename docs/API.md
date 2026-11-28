@@ -10,27 +10,31 @@
 | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@vllnt/convex-tickets`                              | `Tickets` class; functions `defineQueue`, `toQueueDef`, `toValues`, `isTicketsError`; validators `ticketEvent` (a field map, for `args`), `ticketEventValidator`, `partyValidator`, `scalarValidator`, `scalarRecordValidator`; constants `CATEGORIES`, `TRANSITION_TYPES`, `ERROR_CODES`, `DEFAULT_POLICY`, `DEFAULT_LIMITS`, `LIMIT_CEILINGS`, `DEFAULT_STATES`, `SYSTEM_PARTY`; types `TicketsOptions`, `EventHandler`, `TicketView`, `TicketDetail`, `TypedTicket`, `ClaimResult`, `ReplyResult`, `HandoffResult`, `MoveResult`, `ListFilter`, `Category`, `Limits`, `Party`, `PartyKind`, `Resolution`, `Scalar`, `ScalarRecord`, `TicketEvent`, `TicketsErrorCode`, `TicketsErrorData`, `TransitionType`, `Visibility`, `WaitingOn`, `AnyQueue`, `FieldSpec`, `FieldsSpec`, `FieldValues`, `PartialFieldValues`, `PolicyInput`, `QueueDefinition`, `QueueMap`, `StateName`, `StateSpec`, `StatesSpec`, `RunMutationCtx`, `RunQueryCtx` |
 | `@vllnt/convex-tickets/presets`                      | `agentQueue`, `deskQueue`, `projectQueue`, `DESK_STATES`, `PROJECT_STATES`; type `PresetOptions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `@vllnt/convex-tickets/tools`                        | `ticketTools`, `TOOL_NAMES`; types `TicketTool`, `ToolBinding`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `@vllnt/convex-tickets/tools`                        | `ticketTools`, `TOOL_NAMES`; types `TicketTool`, `TicketTools`, `ToolBinding`, `ListToolResult`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `@vllnt/convex-tickets/test`                         | `register(t, name = "tickets")` to mount the component and its rate-limiter child in `convex-test`, plus a default export `{ register, schema, modules }` (TypeScript source; needs Vite's `import.meta.glob`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `@vllnt/convex-tickets/convex.config` (`.js`)        | default: the component definition, passed to `app.use()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `@vllnt/convex-tickets/_generated/component` (`.js`) | type `ComponentApi` (the type of `components.tickets`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `@vllnt/convex-tickets/package.json`                 | the package manifest                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
-`RunMutationCtx` is any context with `runMutation` and `runQuery` (mutation or
-action). `RunQueryCtx` is any context with `runQuery`.
+`RunMutationCtx` is the `runMutation` and `runQuery` slice of a Convex mutation
+ctx; `RunQueryCtx` is the `runQuery` slice of a query ctx (a mutation ctx fits
+too). An action or HTTP action ctx does not type-check as either in 0.1.0: from
+an action, call your own mutation or query that uses the client.
 
 ## Conventions
 
-- **Party.** Every write takes
-  `actor: { ref: string, kind: "human" | "agent" | "system" }`. The component
-  trusts `ref` and never branches on `kind`. The component acts as
-  `SYSTEM_PARTY` (`{ ref: "system:tickets", kind: "system" }`) for timers and
-  automatic moves.
-- **Ids** are strings.
+- **Party.** Every ticket write except `unlink` takes
+  `actor: { ref: string, kind: "human" | "agent" | "system" }`; `sync` takes
+  none. The component trusts `ref` and never branches on `kind`. The component
+  acts as `SYSTEM_PARTY` (`{ ref: "system:tickets", kind: "system" }`) for
+  timers and automatic moves.
+- **Ids** are strings. A string that is not an id of this mount's table fails
+  Convex argument validation before the handler runs.
 - **Fence.** Holder writes carry `claimSeq`, the number `claim` returned.
   `claimSeq` starts at 0 on open and rises by one on claim, release, an `assign`
   that changes the assignee, handoff, reopen, escalate and lease expiry. It does
-  not change on hold, resume, requestInput, reply, move or resolve.
+  not change on renew, hold, resume, requestInput, reply, move, resolve, cancel
+  or close.
 - **Guard order for holder writes.** Stale `claimSeq` throws `CLAIM_LOST`. A
   ticket in the wrong category throws `INVALID_MOVE`. A caller who is not the
   holder throws `NOT_HOLDER`. In a lease queue, an expired lease on a started
@@ -53,15 +57,23 @@ action). `RunQueryCtx` is any context with `runQuery`.
 ## Tickets class
 
 ```ts
+// convex/ticketsWithOptions.ts
 import { Tickets, defineQueue } from "@vllnt/convex-tickets";
 import { components, internal } from "./_generated/api";
 
-const tickets = new Tickets(components.tickets, {
-  queues: { billing: defineQueue({ fields: { amount: { type: "number" } } }) },
-  onEvent: internal.ticketHooks.onEvent, // optional
-  limits: { opensPerMinute: 60 }, // optional
-  retentionMs: 30 * 24 * 60 * 60_000, // optional
-});
+const queues = {
+  billing: defineQueue({ fields: { amount: { type: "number" } } }),
+};
+
+export const ticketsWithOptions: Tickets<typeof queues> = new Tickets(
+  components.tickets,
+  {
+    queues,
+    onEvent: internal.ticketHooks.onEvent, // optional
+    limits: { opensPerMinute: 60 }, // optional
+    retentionMs: 30 * 24 * 60 * 60_000, // optional
+  },
+);
 ```
 
 | Option        | Type                | Description                                                            |
@@ -72,7 +84,7 @@ const tickets = new Tickets(components.tickets, {
 | `retentionMs` | `number`            | Purge sealed tickets this long after they were closed. Off by default  |
 
 The instance has `component` (the function references) and `queues` (the
-definitions it was built with).
+definitions it was built with). Every method is async except `isIn`.
 
 ### defineQueue({ states?, fields?, result?, policy? })
 
@@ -80,7 +92,9 @@ Returns the same definition with state names and field types kept as literal
 types. A queue with no `states` gets the five defaults.
 
 ```ts
-const eng = defineQueue({
+import { defineQueue } from "@vllnt/convex-tickets";
+
+export const eng = defineQueue({
   states: {
     backlog: { category: "backlog" },
     todo: { category: "unstarted" },
@@ -100,6 +114,10 @@ const eng = defineQueue({
 | `fields` | `Record<key, { type: "string" \| "number" \| "boolean", required? } \| { type: "enum", options, required? }>`               |
 | `result` | Same shape as `fields`. Checked when a ticket resolves                                                                      |
 | `policy` | See below                                                                                                                   |
+
+A verb lands in the first state of the category it needs. For `waiting`, that is
+the first state whose `on` fits what the ticket waits on, else the first with no
+`on`.
 
 A queue that declares its own states must cover `unstarted`, `started`, `done`
 and `canceled`. `backlog` and `waiting` are optional. A verb that needs a
@@ -138,10 +156,13 @@ component. Run once per deploy from an internal mutation.
   digits, `_ : . -` and spaces, starting with a letter or digit), an empty or
   repeated state name, `on` on a non-waiting state, a missing required category,
   a repeated field or result key, or one that Convex cannot store as a record
-  key (it must be non-empty printable ASCII, 0x20 to 0x7E, and must not start
-  with `$` or `_`), an enum without options (or options on a non-enum), a
-  negative or non-finite policy number, `leaseMs: 0`, an `escalateTo` that is
-  the queue itself or is not a defined queue, or two queues with one name.
+  key (it must be 1 to 1024 printable ASCII characters, 0x20 to 0x7E, and must
+  not start with `$` or `_`), an enum without options (or options on a
+  non-enum), a negative or non-finite policy number, a `maxHops`, `maxReturns`,
+  `maxMessages` or `maxOpenPerRequester` that is not an integer, `leaseMs: 0`,
+  an `escalateTo` that is the queue itself or is not a defined queue, or two
+  queues with one name. The client throws `INVALID_QUEUE` before the call when
+  `states` is an array instead of a record.
 - `leaseMs` cannot switch between a number and `null` while the queue has a
   `started` ticket (`INVALID_QUEUE`): a ticket started without a lease would
   never expire, and a leased one would lose its way back. Changing the length of
@@ -160,7 +181,7 @@ component. Run once per deploy from an internal mutation.
 ## Methods
 
 Mutations take a `RunMutationCtx`. Queries take a `RunQueryCtx`. All return
-promises.
+promises except `isIn`, which is synchronous.
 
 ### open(ctx, args)
 
@@ -172,7 +193,7 @@ timer if the queue has `dueInMs`, and schedules the hook.
 | ---------------- | ----------------- | --------------------------------- | ------------------------------------------------------------------------------------ |
 | `queue`          | `string`          | yes                               | Queue name                                                                           |
 | `actor`          | `Party`           | yes                               | The requester                                                                        |
-| `title`          | `string`          | yes                               | Not empty. At most `maxStringChars`                                                  |
+| `title`          | `string`          | yes                               | Not empty or only spaces. At most `maxStringChars`                                   |
 | `fields`         | record of scalars | if the queue has a required field | Checked against the queue. Required keys must be present                             |
 | `to`             | state name        | no                                | An `unstarted` or `backlog` state. Default: the first `unstarted` state              |
 | `priority`       | integer 0 to 4    | no                                | `0` is urgent. Default `2`                                                           |
@@ -193,11 +214,11 @@ even a completed one.
 
 Read one ticket. **Returns:** `TicketDetail | null`.
 
-```ts
+```text
 {
   ticket: TicketView;
   leaseExpiresAt?: number;      // only while a lease runs
-  links: LinkView[];            // up to 100
+  links: LinkView[];            // up to 100 links this ticket owns
   blockers: BlockerView[];      // up to 100
   messages: MessageView[];      // the newest 20, oldest first
 }
@@ -205,6 +226,11 @@ Read one ticket. **Returns:** `TicketDetail | null`.
 
 `view: "internal"` includes internal notes. `queue` throws `WRONG_QUEUE` on a
 mismatch. Page older messages with `listMessages`.
+
+`links` holds up to 100 links whose `ticketId` is this ticket, of every
+relation. For `blocks`, these are the tickets this one blocks. The tickets it
+waits on are in `blockers`. No read returns links other tickets made to this one
+(an incoming `relates` or `duplicates`): read them from the other ticket.
 
 `BlockerView` is
 `{ linkId, ticketId, state, category, resolution?, completed }`. `completed` is
@@ -316,9 +342,9 @@ Add a message to the thread. `visibility` is `"public"` (default) or
 `"internal"`.
 
 - If the ticket waits on the requester and `actor` is the requester, the reply
-  is the answer. Its `fields` are checked, merged into the ticket (`null` clears
-  a key), and the ticket returns to a `started` state with a fresh lease. The
-  transition is `input_provided`.
+  is the answer, whatever its `visibility`. Its `fields` are checked, merged
+  into the ticket (`null` clears a key), and the ticket returns to a `started`
+  state with a fresh lease. The transition is `input_provided`.
 - In any other case a reply only adds a message. It never reopens or restarts
   work. Supplying `fields` there throws `FIELDS_NOT_ACCEPTED`.
 - A repeated `idempotencyKey` on the same ticket returns the first message's id
@@ -343,11 +369,13 @@ holder and loses its lease.
 - Otherwise it waits on something external (`waitingOn: "external"`) until
   `resume`.
 
-If it would wait on blockers but none is open, it throws `NOT_BLOCKED`. A
-blocker that already ended without completing (`failed`, `rejected` or
-`canceled`) throws `INVALID_ARGUMENT`, since it can never clear (`SEALED` once
-it is sealed); a completed blocker is accepted and does not count as open. The
-last blocker completing resumes the ticket by itself. **Returns:** `MoveResult`.
+If it would wait on blockers but none is open (or none is linked), it throws
+`NOT_BLOCKED`. A blocker that already ended without completing (`failed`,
+`rejected` or `canceled`) throws `INVALID_ARGUMENT`, since it can never clear
+(`SEALED` once it is sealed); a completed blocker is accepted and does not count
+as open. The last blocker completing resumes the ticket by itself, and so does a
+blocker that ends without completing (after `blocker_failed`), even while other
+blockers are open. **Returns:** `MoveResult`.
 
 ### resume(ctx, { ticketId, actor, claimSeq?, trusted?, to?, reason? })
 
@@ -360,6 +388,7 @@ Pass a `started` ticket on. Needs `toQueue`, `toParty` or both, else
 `INVALID_ARGUMENT`. Counts one hop and raises `claimSeq`.
 
 - `toQueue` alone: the ticket lands `unstarted` in that queue, with no holder.
+  That holds for the ticket's own queue too.
 - `toParty`: the ticket stays `started` for that party and the lease restarts.
   In another queue it lands in that queue's first `started` state.
 - `fields` are checked against the target queue (no required keys) and merged
@@ -369,7 +398,8 @@ Pass a `started` ticket on. Needs `toQueue`, `toParty` or both, else
   this ticket away twice in its last 50 transitions (`PING_PONG`). The ticket
   then escalates once, if its queue has `escalateTo`. When it does not escalate
   (no `escalateTo`, or already escalated), the refusal is recorded as a
-  `guardrail_tripped` transition and the ticket does not change.
+  `guardrail_tripped` transition, and state, holder, fields and `claimSeq` stay
+  the same.
 
 **Returns:** `HandoffResult`.
 
@@ -442,9 +472,10 @@ is not completed. A blocker that already ended without completing (`failed`,
 sealed blocker throws `SEALED` instead, even a completed one.
 
 A link needs a ticket that is not sealed: `link` throws `SEALED` when `ticketId`
-is sealed, and for `blocks` also when `toTicketId` is. `open` with `blockedBy`
-and `hold` with `blockers` refuse a sealed blocker the same way. A `relates` or
-`duplicates` link from an active ticket to a sealed one is allowed.
+is sealed, and for a new `blocks` link also when `toTicketId` is (an existing
+identical link is returned first). `open` with `blockedBy` and `hold` with
+`blockers` refuse a sealed blocker the same way. A `relates` or `duplicates`
+link from an active ticket to a sealed one is allowed.
 
 ### unlink(ctx, { linkId })
 
@@ -457,13 +488,29 @@ retention purge does not go through `unlink`.
 
 ### isIn(ticket, queue)
 
-Client only, no call to the component. Narrows a `TicketView` to one queue's
-field and result types. Returns true when the ticket is in `queue` and every
-declared value fits the definition.
+Client only, no call to the component, synchronous. Narrows a `TicketView` to
+one queue's field and result types. Returns true when the ticket is in `queue`
+and every declared value fits the definition.
+
+### toQueueDef(name, definition)
+
+Turns one typed queue definition into the plain data `sync` stores, with
+`DEFAULT_STATES` and `DEFAULT_POLICY` applied. `sync` calls it for every queue;
+call it yourself to inspect what will be stored. Throws `INVALID_QUEUE` when
+`states` is an array.
+
+### toValues(input)
+
+Copies typed field or result values into the scalar record the component takes,
+dropping keys set to `undefined`. Returns `undefined` for `undefined`. Throws
+`INVALID_FIELD` for a value that is not a string, a finite number, a boolean or
+`null`. `open`, `reply`, `handoff` and `resolve` call it for you.
 
 ## Result unions
 
 ```ts
+import type { Category } from "@vllnt/convex-tickets";
+
 type ClaimResult =
   | {
       ok: true;
@@ -492,6 +539,8 @@ type MoveResult = {
   category: Category;
   claimSeq: number;
 };
+
+export type Results = ClaimResult | ReplyResult | HandoffResult | MoveResult;
 ```
 
 | Reason          | Meaning                                                                                  |
@@ -510,11 +559,13 @@ state after any immediate seal.
 
 A refusal that does not escalate writes one `guardrail_tripped` transition, and
 one event, with the code and a short text as `reason` and the caller as the
-actor. Nothing else on the ticket changes, and `claimSeq` stays. Retries are not
-recorded twice: while no other transition happens on the ticket, the same code
-is recorded once, so a stuck caller cannot flood the history or push older
-handoffs out of the ping-pong window. Refusals that throw (`RATE_LIMITED`,
-`TOO_MANY_OPEN`) cannot be recorded: the call rolls back.
+actor. State, holder, fields and `claimSeq` stay; only `updatedAt` and the
+transition `seq` advance. Retries are not recorded twice: while no other
+transition happens on the ticket, the same code is recorded once, so a stuck
+caller cannot flood the history or push older handoffs out of the ping-pong
+window. Refusals that throw (such as `RATE_LIMITED`, `TOO_MANY_OPEN`, or
+`MESSAGE_LIMIT` from `requestInput` and `resolve`) cannot be recorded: the call
+rolls back.
 
 ## The ticketEvent payload
 
@@ -550,38 +601,36 @@ The event carries no message bodies and no fields. Call `get` for those.
 cannot roll back the ticket move, and it may see a newer ticket than the one
 that caused the event. The guarantee is one event per transition, with a `seq`
 that counts that ticket's transitions without gaps. **Delivery order is not
-guaranteed: order by `seq`.** Two transitions made in one mutation schedule two
-hook runs, and Convex may run them in parallel. On 2026-11-27 the example refund
-flow ran on a real local Convex backend. The hook got exactly one event per
-transition, `seq` 1 to 7, and they arrived as `opened` (1), `input_requested`
-(3), `claimed` (2), `input_provided` (4), `held` (5), `resumed` (6), `resolved`
-(7). Under `convex-test`, scheduled functions run one at a time, so tests see
-`seq` order. A mount without `onEvent` schedules nothing.
+guaranteed: order by `seq`.** Each transition schedules its own hook run with no
+delay, and the component does not order them, so events can arrive out of order.
+See
+[the design gaps](https://github.com/vllnt/convex-tickets/blob/main/specs/active/2026-11-27-convex-tickets.md#gaps-against-the-design).
+A mount without `onEvent` schedules nothing.
 
 ### Transition types
 
-| `type`              | Emitted when                                                                                                                                                 |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `opened`            | `open`                                                                                                                                                       |
-| `moved`             | `move`                                                                                                                                                       |
-| `assigned`          | `assign` changed the assignee                                                                                                                                |
-| `claimed`           | `claim` won                                                                                                                                                  |
-| `released`          | `release`                                                                                                                                                    |
-| `lease_expired`     | A lease ran out and the ticket returned to its queue                                                                                                         |
-| `handed_off`        | `handoff` succeeded                                                                                                                                          |
-| `input_requested`   | `requestInput`                                                                                                                                               |
-| `input_provided`    | The requester answered an input request with `reply`                                                                                                         |
-| `held`              | `hold`                                                                                                                                                       |
-| `resumed`           | `resume`, the last blocker completing, or a blocker ending without completing on a ticket waiting on blockers                                                |
-| `unblocked`         | The last open blocker of an `unstarted` or `backlog` ticket completed or was unlinked                                                                        |
-| `blocker_failed`    | A blocker of this ticket ended as `failed`, `rejected` or `canceled`. Nothing is cleared                                                                     |
-| `resolved`          | `resolve`                                                                                                                                                    |
-| `reopened`          | `reopen`                                                                                                                                                     |
-| `closed`            | The ticket was sealed: by `close`, by the seal timer, or at once when `reopenWindowMs` is `0`                                                                |
-| `canceled`          | `cancel`                                                                                                                                                     |
-| `escalated`         | The ticket moved to its `escalateTo` queue                                                                                                                   |
-| `due_breached`      | The due time passed on a ticket that was not done or canceled. Emitted once                                                                                  |
-| `guardrail_tripped` | A handoff (`HOP_LIMIT`, `PING_PONG`) or a `reply` (`MESSAGE_LIMIT`) was refused and did not escalate. `reason` is the code and a short text. No other change |
+| `type`              | Emitted when                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `opened`            | `open`                                                                                                                                                        |
+| `moved`             | `move`                                                                                                                                                        |
+| `assigned`          | `assign` changed the assignee                                                                                                                                 |
+| `claimed`           | `claim` won                                                                                                                                                   |
+| `released`          | `release`                                                                                                                                                     |
+| `lease_expired`     | A lease ran out and the ticket returned to its queue                                                                                                          |
+| `handed_off`        | `handoff` succeeded                                                                                                                                           |
+| `input_requested`   | `requestInput`                                                                                                                                                |
+| `input_provided`    | The requester answered an input request with `reply`                                                                                                          |
+| `held`              | `hold`                                                                                                                                                        |
+| `resumed`           | `resume`, the last blocker completing or being unlinked, or a blocker ending without completing on a ticket waiting on blockers                               |
+| `unblocked`         | The last open blocker of an `unstarted` or `backlog` ticket completed or was unlinked                                                                         |
+| `blocker_failed`    | A blocker of this ticket ended as `failed`, `rejected` or `canceled`. Nothing is cleared                                                                      |
+| `resolved`          | `resolve`                                                                                                                                                     |
+| `reopened`          | `reopen`                                                                                                                                                      |
+| `closed`            | The ticket was sealed: by `close`, by the seal timer, or at once when `reopenWindowMs` is `0`                                                                 |
+| `canceled`          | `cancel`                                                                                                                                                      |
+| `escalated`         | The ticket moved to its `escalateTo` queue                                                                                                                    |
+| `due_breached`      | The due time passed on a ticket that was not done or canceled. Emitted once                                                                                   |
+| `guardrail_tripped` | A handoff (`HOP_LIMIT`, `PING_PONG`) or a `reply` (`MESSAGE_LIMIT`) was refused and did not escalate. `reason` is the code and a short text. The ticket stays |
 
 ## Allowed moves and who may make them
 
@@ -617,11 +666,14 @@ Every failure that is not an expected refusal throws a `ConvexError` whose
 ```ts
 import { isTicketsError } from "@vllnt/convex-tickets";
 
-try {
-  await tickets.resolve(ctx, args);
-} catch (error) {
-  if (isTicketsError(error, "CLAIM_LOST")) return; // someone else holds it now
-  throw error;
+export async function attempt(work: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await work();
+    return true;
+  } catch (error) {
+    if (isTicketsError(error, "CLAIM_LOST")) return false; // someone else holds it now
+    throw error;
+  }
 }
 ```
 
@@ -640,7 +692,7 @@ try {
 | `NO_LANDING_STATE`       | The queue has no state in the category the move needs, such as no waiting state for `requestInput`                                                                                                                                                                                                                                                                                                          |
 | `UNKNOWN_FIELD`          | A field or result key the queue does not declare, or a `requestInput` field it does not declare                                                                                                                                                                                                                                                                                                             |
 | `INVALID_FIELD`          | A field value of the wrong type, an enum value outside `options`, a non-finite number, or (in the client) a value that is not a string, number, boolean or null                                                                                                                                                                                                                                             |
-| `MISSING_FIELD`          | A required field is missing or `null` (at `open`, or in a `completed` result)                                                                                                                                                                                                                                                                                                                               |
+| `MISSING_FIELD`          | A required field is missing or `null` at `open` or in a `completed` result, or `null` clears a required key (`reply`, `handoff`, `resolve`)                                                                                                                                                                                                                                                                 |
 | `TOO_MANY_FIELDS`        | A fields or result record has more than `maxFields` keys                                                                                                                                                                                                                                                                                                                                                    |
 | `TOO_LONG`               | A string is over its cap: `maxStringChars` for titles, field strings, reasons and link parts, `maxBodyChars` for bodies                                                                                                                                                                                                                                                                                     |
 | `FIELDS_NOT_ACCEPTED`    | `reply` carried fields from anyone but the requester answering an input request                                                                                                                                                                                                                                                                                                                             |
@@ -652,7 +704,7 @@ try {
 | `NOT_HOLDER`             | The caller is not the holder                                                                                                                                                                                                                                                                                                                                                                                |
 | `NOT_REQUESTER`          | `cancel` or `reopen` by someone who is not the requester and not `trusted`                                                                                                                                                                                                                                                                                                                                  |
 | `HOLDER_REQUIRED`        | `assign` with `null` on a `started` or `waiting` ticket                                                                                                                                                                                                                                                                                                                                                     |
-| `NOT_BLOCKED`            | `hold` on blockers when every blocker is already completed                                                                                                                                                                                                                                                                                                                                                  |
+| `NOT_BLOCKED`            | `hold` on blockers when no blocker is linked or every one is already completed                                                                                                                                                                                                                                                                                                                              |
 | `NO_ESCALATION`          | `escalate` on a queue with no `escalateTo`                                                                                                                                                                                                                                                                                                                                                                  |
 | `CYCLE`                  | A `blocks` link would close a cycle, or a ticket would block itself                                                                                                                                                                                                                                                                                                                                         |
 | `GRAPH_TOO_DEEP`         | The upstream walk for the cycle check passed `maxGraphWalk` tickets                                                                                                                                                                                                                                                                                                                                         |
@@ -665,11 +717,54 @@ try {
 `TAKEN`, `BLOCKED`, `RESERVED`, `EMPTY`, `NOT_CLAIMABLE`, `HOP_LIMIT` and
 `PING_PONG` are result reasons, not error codes.
 
+## Constants and validators
+
+From `@vllnt/convex-tickets`:
+
+| Export                                                                 | Value                                                                                                               |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `CATEGORIES`                                                           | `["backlog", "unstarted", "started", "waiting", "done", "canceled"]`                                                |
+| `TRANSITION_TYPES`                                                     | The 20 transition types, see [Transition types](#transition-types)                                                  |
+| `ERROR_CODES`                                                          | The 32 error codes, see [Errors](#errors)                                                                           |
+| `SYSTEM_PARTY`                                                         | `{ ref: "system:tickets", kind: "system" }`: the actor of timers and automatic cascades                             |
+| `DEFAULT_STATES`, `DEFAULT_POLICY`, `DEFAULT_LIMITS`, `LIMIT_CEILINGS` | See [Defaults](#defaults)                                                                                           |
+| `ticketEvent`                                                          | A Convex validator field map of the hook event, for `args`. See [The ticketEvent payload](#the-ticketevent-payload) |
+| `ticketEventValidator`                                                 | `v.object(ticketEvent)`, for example to store or return events                                                      |
+| `partyValidator`                                                       | `v.object({ ref: v.string(), kind: v.union("human", "agent", "system") })`                                          |
+| `scalarValidator`                                                      | `v.union(v.string(), v.number(), v.boolean(), v.null())`                                                            |
+| `scalarRecordValidator`                                                | `v.record(v.string(), scalarValidator)`: fields and results                                                         |
+
+## Types
+
+From `@vllnt/convex-tickets`:
+
+| Type                                                                                                   | Meaning                                                                                                 |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `TicketsOptions<Q>`                                                                                    | `{ queues: Q, onEvent?, limits?: Partial<Limits>, retentionMs? }`, see [Tickets class](#tickets-class)  |
+| `EventHandler`                                                                                         | `FunctionReference<"mutation" \| "action", "internal", TicketEvent>`: what `onEvent` takes              |
+| `TicketView`                                                                                           | One ticket as every read returns it, see [TicketView](#ticketview)                                      |
+| `TicketDetail`                                                                                         | The non-null result of `get`                                                                            |
+| `TypedTicket<D>`                                                                                       | A `TicketView` whose `fields` and `result` are typed for queue definition `D`; `isIn` narrows to it     |
+| `ClaimResult`, `ReplyResult`, `HandoffResult`, `MoveResult`                                            | See [Result unions](#result-unions)                                                                     |
+| `ListFilter`                                                                                           | The `filter` of `list`                                                                                  |
+| `Category`, `PartyKind`, `Resolution`, `Visibility`, `WaitingOn`, `TransitionType`, `TicketsErrorCode` | One value of the matching list                                                                          |
+| `Party`                                                                                                | `{ ref: string, kind: PartyKind }`                                                                      |
+| `Scalar`, `ScalarRecord`                                                                               | `string \| number \| boolean \| null`, and a flat record of them                                        |
+| `Limits`                                                                                               | The keys of `DEFAULT_LIMITS`, as numbers                                                                |
+| `TicketEvent`                                                                                          | The hook event, see [The ticketEvent payload](#the-ticketevent-payload)                                 |
+| `TicketsErrorData`                                                                                     | `{ code: TicketsErrorCode, message: string, retryAt?: number }`                                         |
+| `QueueDefinition<S, F, R>`, `AnyQueue`, `QueueMap`                                                     | A queue definition (states, fields, result, policy), any one, and queues by name                        |
+| `FieldSpec`, `FieldsSpec`                                                                              | One declared field, and fields by key                                                                   |
+| `FieldValues<F>`, `PartialFieldValues<F>`                                                              | Values for declared fields: required keys present, or every key optional; `null` clears an optional key |
+| `PolicyInput`                                                                                          | Queue policy, see [defineQueue](#definequeue-states-fields-result-policy-)                              |
+| `StateName<D>`, `StateSpec`, `StatesSpec`                                                              | The state names of a queue, one state (`{ category, on? }`), and states by name                         |
+| `RunMutationCtx`, `RunQueryCtx`                                                                        | The ctx slices the methods take, see [Package exports](#package-exports)                                |
+
 ## Defaults
 
 All default numbers are starting guesses.
 
-```ts
+```text
 DEFAULT_STATES = [
   { name: "open", category: "unstarted" },
   { name: "working", category: "started" },
@@ -747,8 +842,22 @@ is added as `actor`. It is never a tool argument. `view` defaults to `"public"`;
 | `resolve`      | `ticketId`, `claimSeq`, `resolution`, `result?`, `body?`                                                                                   | `MoveResult`                                                                                                         |
 
 Host moves (`assign`, `close`, the `trusted` flag) are never in the set. `move`,
-`hold`, `release`, `renew`, `cancel`, `reopen` and `link` are client methods;
-wrap them yourself when an agent needs them.
+`hold`, `resume`, `release`, `renew`, `cancel`, `reopen`, `escalate`, `link` and
+`unlink` are client methods; wrap them yourself when an agent needs them.
+
+`view` changes only what the `get` tool reads. The `reply` tool accepts
+`visibility: "internal"` from any bound party.
+
+The `list` tool's `value` is the queue name, assignee ref, requester ref,
+subject ref, parent id or search text, by `by`. `state` applies only to
+`by: "queue"`; `queue` only to `by: "search"`; `category` to `queue`,
+`assignee`, `requester` and `search`. `subject` and `parent` ignore all three.
+For `search`, `numItems` is the search `limit`, so it must be an integer from 1
+to 100.
+
+`TicketTools` is the type of the returned object, `TicketTool<A, R>` the type of
+one tool, `ToolBinding` the `{ party, view? }` argument and `ListToolResult`
+what the `list` tool returns.
 
 ## Reads
 
@@ -772,8 +881,8 @@ wrap them yourself when an agent needs them.
 ### MessageView
 
 `{ messageId, ticketId, seq, authorRef, authorKind, visibility, kind, body, data?, requestedFields?, createdAt }`.
-`kind` is `message`, `input_request` or `system`. `data` holds the fields a
-reply supplied.
+`kind` is `message`, `input_request` or `system` (`system` is reserved; 0.1.0
+writes none). `data` holds the fields a reply supplied.
 
 ### LinkView
 
@@ -792,12 +901,12 @@ Each timer is one scheduled function set when its deadline is known. It compares
 the value it was scheduled for with the ticket and does nothing if they differ,
 so it is safe to run twice.
 
-| Timer        | Set when                                                                                                                                                | When it fires                                                                                                                                                                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Lease expiry | A lease starts (claim, assign, a move into `started`, a handoff to a party, or a resume: `resume`, a requester `reply`, or the last blocker completing) | If the claim is unchanged and the lease has run out, the ticket returns to `unstarted` (`lease_expired`). After `maxReturns` expiries, and if the queue has `escalateTo` and the ticket never escalated, it escalates instead. A renewal reschedules |
-| Due time     | `open`, when the queue has `dueInMs`; `reopen`, if it has not breached                                                                                  | Emits `due_breached` once on a ticket that is not done or canceled. Escalates when `escalateOnDue` is true and the ticket never escalated                                                                                                            |
-| Seal         | A ticket reaches `done` or `canceled` with a reopen window above 0                                                                                      | Seals the ticket (`closed`), unless it was reopened since                                                                                                                                                                                            |
-| Retention    | A daily cron (`tickets:purge`)                                                                                                                          | With `retentionMs` set, deletes sealed tickets older than that with their messages, history and links, in batches of 200 rows, rescheduling itself until none is left. Off by default. A queue that never seals is never purged                      |
+| Timer        | Set when                                                                                                                                  | When it fires                                                                                                                                                                                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Lease expiry | A lease starts (claim, assign on a started ticket, a handoff to a party, or a resume: `resume`, a requester `reply`, or a blocker ending) | If the claim is unchanged and the lease has run out, the ticket returns to `unstarted` (`lease_expired`). After `maxReturns` expiries, and if the queue has `escalateTo` and the ticket never escalated, it escalates instead. A renewal reschedules                                                         |
+| Due time     | `open`, when the queue has `dueInMs`; `reopen`, if it has not breached                                                                    | Emits `due_breached` once on a ticket that is not done or canceled. Escalates when `escalateOnDue` is true and the ticket never escalated                                                                                                                                                                    |
+| Seal         | A ticket reaches `done` or `canceled` with a reopen window above 0                                                                        | Seals the ticket (`closed`), unless it was reopened since                                                                                                                                                                                                                                                    |
+| Retention    | A daily cron (`tickets:purge`)                                                                                                            | With `retentionMs` set, deletes tickets sealed longer ago than that, one ticket at a time, with up to 200 messages, 200 history rows and 200 links each way per pass, rescheduling itself until none is left. Off by default. Only sealed tickets are purged: with `reopenWindowMs: null` only `close` seals |
 
 A lease timer belongs to one lease row: a renewal keeps the row, so its timer
 carries on, but a claim, resume or handoff makes a new row and the old timer
@@ -810,25 +919,33 @@ ticket back from a holder who went silent there. The due time, escalation and
 
 ## Testing
 
+This assumes `convex/schema.ts`; an empty `export default defineSchema({})` is
+enough.
+
 ```ts
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { register } from "@vllnt/convex-tickets/test";
+import tickets, { register } from "@vllnt/convex-tickets/test";
 import schema from "./schema";
 
-const t = convexTest(schema, import.meta.glob("./**/*.ts"));
+export const t = convexTest(schema, import.meta.glob("./**/*.ts"));
 register(t, "tickets"); // the name used in app.use(tickets, { name })
+tickets.register(t, "helpdesk"); // the default export has the same register
 ```
 
-`register` also mounts the rate-limiter child as `<name>/rateLimiter`. It needs
-`convex-test` and `vitest` in the consuming app. Leases, due times and seals
-fire only when you advance fake timers.
+`register(t, name = "tickets")` also mounts the rate-limiter child as
+`<name>/rateLimiter`. The default export is `{ register, schema, modules }`. The
+file is TypeScript source: it needs `convex-test` and Vite's `import.meta.glob`,
+so run it under `vitest`. With fake timers, leases, due times and seals fire
+only when you advance them.
 
 ## Security model
 
 The component is auth-agnostic. It checks only a party's relation to a ticket:
 the holder, the requester and the claim number. It does not know who may use a
-queue, and it trusts the `actor` it is given.
+queue, and it trusts the `actor` it is given. Any actor may write an internal
+note (`reply` with `visibility: "internal"`); only reads of them are gated, by
+the host.
 
 Integrators must derive `actor` from their own auth layer (for example
 `ctx.auth.getUserIdentity()`) before calling in. They must also gate host moves,

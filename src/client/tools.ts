@@ -155,8 +155,9 @@ function toFilter(args: ObjectType<typeof listArgs> & { by: Exclude<ObjectType<t
 /**
  * Build the eight default agent tools for one bound party: open, list, get,
  * claim, reply, requestInput, handoff and resolve. Host moves (assign, close,
- * trusted overrides) are never included. Add move, hold, release, renew,
- * cancel, reopen or link yourself when an agent needs them.
+ * trusted overrides) are never included. Add move, hold, resume, release,
+ * renew, cancel, reopen, escalate, link or unlink yourself when an agent needs
+ * them.
  *
  * Each handler runs the matching mutation or query as the bound party, so it
  * throws the same coded errors. The `list` tool returns at most 100 tickets a

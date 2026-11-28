@@ -94,7 +94,7 @@ export const DEFAULT_STATES = [
 /** The name of one of the five `DEFAULT_STATES`. */
 export type DefaultStateName = (typeof DEFAULT_STATES)[number]["name"];
 
-/** Queue policy defaults. All are starting guesses (see the design notes in the README). */
+/** Queue policy defaults. All are starting guesses (see Defaults in docs/API.md). */
 export const DEFAULT_POLICY = {
   leaseMs: 5 * MINUTE,
   reopenWindowMs: 7 * DAY,

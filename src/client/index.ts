@@ -233,6 +233,7 @@ type HostVouched = { ticketId: string; actor: Party; claimSeq?: number; trusted?
  *   actor: { ref: "user:ada", kind: "human" },
  *   title: "Printer is down",
  * });
+ * @see https://oss.vllnt.com/packages/convex-tickets
  */
 export class Tickets<Q extends QueueMap> {
   /** The component's function references. */

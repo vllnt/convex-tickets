@@ -1,7 +1,7 @@
 {
   "name": "@vllnt/convex-tickets",
   "version": "0.1.0",
-  "description": "Convex component for work items that humans and AI agents open, claim, discuss, hand off and resolve: queues, named states, claims with optional leases, blockers and a host hook",
+  "description": "Convex component for tickets and work queues that humans and AI agents open, claim, hand off and resolve: agent boards, support desks and issue tracking.",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.34.8",
@@ -56,7 +56,7 @@
     "test": "pnpm check:agents && pnpm test:package && vitest run --passWithNoTests",
     "test:watch": "vitest --typecheck --clearScreen false",
     "test:coverage": "pnpm test:package && vitest run --coverage --coverage.reporter=text",
-    "test:package": "node scripts/test-package.mjs && node scripts/test-consumer.mjs",
+    "test:package": "node scripts/test-package.mjs && node scripts/check-docs.mjs && node scripts/test-consumer.mjs",
     "generate:llms": "node scripts/generate-llms.mjs",
     "preversion": "pnpm install --frozen-lockfile && pnpm build && pnpm test && pnpm typecheck && pnpm generate:llms",
     "check:agents": "node -e \"const f=require('node:fs');if(!f.existsSync('AGENTS.md')||f.existsSync('CLAUDE.md')||f.existsSync('.claude'))process.exit(1)\"",
@@ -96,7 +96,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/vllnt/convex-tickets"
+    "url": "git+https://github.com/vllnt/convex-tickets.git"
   },
   "engines": {
     "node": ">=18"
@@ -108,6 +108,7 @@
   "keywords": [
     "convex",
     "convex-component",
+    "typescript",
     "tickets",
     "work-queue",
     "task-queue",
@@ -115,7 +116,7 @@
     "agent-handoff",
     "helpdesk",
     "issue-tracker",
-    "claims",
+    "project-tracking",
     "leases"
   ],
   "pnpm": {
