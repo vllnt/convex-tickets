@@ -1,5 +1,7 @@
 # @vllnt/convex-tickets
 
+![Tickets — @vllnt/convex-tickets](https://raw.githubusercontent.com/vllnt/convex-tickets/main/.github/assets/thumbnail.png)
+
 Convex component for tickets and work queues that humans and AI agents open, claim, hand off and resolve: agent boards, support desks and issue tracking.
 
 ## For coding agents
