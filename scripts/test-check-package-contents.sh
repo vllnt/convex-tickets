@@ -87,6 +87,18 @@ commit_tree
 run "packed test file is denied" 1
 grep -q 'DENY  src/index.test.ts' <<< "$LAST_OUTPUT" || { echo "FAIL test path not denied" >&2; failures=$((failures + 1)); }
 
+# Every test-file flavour is denied, including ESM and CJS TypeScript
+for flavour in test.tsx test.js test.jsx test.mjs test.cjs test.mts test.cts \
+  spec.ts spec.tsx spec.js spec.jsx spec.mjs spec.cjs spec.mts spec.cts; do
+  rm -rf "$REPO/src"
+  mkdir -p "$REPO/src"
+  printf 'export {}\n' > "$REPO/src/index.ts"
+  printf 'test()\n' > "$REPO/src/index.$flavour"
+  commit_tree
+  run "packed .$flavour file is denied" 1
+  grep -q "DENY  src/index.$flavour" <<< "$LAST_OUTPUT" || { echo "FAIL .$flavour path not denied" >&2; failures=$((failures + 1)); }
+done
+
 # Denylist hit inside dist
 rm -rf "$REPO/src"
 write_pkg '{"name":"fixture-pack","version":"1.0.0","files":["dist"]}'
