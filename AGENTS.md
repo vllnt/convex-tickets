@@ -121,6 +121,10 @@ specs/active/              # the design this package is built from
   `@vllnt/convex-helpers` (nothing it offers is needed), and
   `@convex-dev/workpool`, `@convex-dev/agent`, `@convex-dev/mcp` (the example is
   scripted; a host may add them). Do not add one without a current need.
+- Dependency updates are a manual pass under the 7-day rule
+  (`pnpm-workspace.yaml` `minimumReleaseAge`, `@vllnt/*` exempt). There is no
+  update bot. `convex` and the other dependencies the package is built on stay.
+- Every push to `main` publishes a canary (`.github/workflows/publish.yml`).
 - Default numbers (`DEFAULT_POLICY`, `DEFAULT_LIMITS`) are starting guesses.
   Document a change in `docs/API.md` and `CHANGELOG.md`.
 - Never write local paths, private host names or private repo names in docs or

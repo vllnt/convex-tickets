@@ -1,4 +1,5 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
+import type { PaginationOptions } from "convex/server";
 import { v } from "convex/values";
 import { categoryValidator, ticketsError, visibilityValidator } from "../shared.js";
 import type { Doc } from "./_generated/dataModel.js";
@@ -10,6 +11,19 @@ import { toLinkView, toMessageView, toTicketView, toTransitionView } from "./vie
 export const GET_MESSAGES = 20;
 /** How many links, and how many blockers, `get` returns. */
 export const GET_LINKS = 100;
+
+/**
+ * Refuse a page size Convex would reject with an uncoded error.
+ *
+ * @param paginationOpts - The caller's pagination options.
+ * @throws `INVALID_ARGUMENT` when `numItems` is not an integer of 1 or more.
+ */
+function checkPageSize(paginationOpts: PaginationOptions): void {
+  const { numItems } = paginationOpts;
+  if (!Number.isInteger(numItems) || numItems < 1) {
+    throw ticketsError("INVALID_ARGUMENT", `paginationOpts.numItems must be an integer of 1 or more, got ${String(numItems)}`);
+  }
+}
 
 /**
  * Read one ticket with its lease expiry, links, blockers and recent messages.
@@ -84,12 +98,13 @@ const listFilter = v.union(
  * Args: `filter` (`{ by: "queue", queue, state? or category? }`, `{ by: "assignee", assigneeRef, category? }`, `{ by: "requester", requesterRef, category? }`, `{ by: "subject", subjectRef }` or `{ by: "parent", parentId }`) and `paginationOpts`.
  * Returns one page of ticket views.
  *
- * @throws `INVALID_ARGUMENT` when a queue filter gives both `state` and `category`.
+ * @throws `INVALID_ARGUMENT` when a queue filter gives both `state` and `category`, or `paginationOpts.numItems` is not an integer of 1 or more.
  */
 export const list = query({
   args: { filter: listFilter, paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(ticketView),
   handler: async (ctx, { filter, paginationOpts }) => {
+    checkPageSize(paginationOpts);
     const tickets = ctx.db.query("tickets");
     const ranged = (() => {
       switch (filter.by) {
@@ -166,12 +181,15 @@ export const search = query({
  * Page through a ticket's thread, oldest first. Internal notes only for `view: "internal"`.
  *
  * Args: `ticketId`; `view` (`public` by default); `paginationOpts`.
- * Returns one page of message views. Throws no coded error.
+ * Returns one page of message views.
+ *
+ * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
  */
 export const listMessages = query({
   args: { ticketId: v.id("tickets"), view: v.optional(visibilityValidator), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(messageView),
   handler: async (ctx, args) => {
+    checkPageSize(args.paginationOpts);
     const id = args.ticketId;
     const ranged =
       args.view === "internal"
@@ -186,12 +204,15 @@ export const listMessages = query({
  * Page through a ticket's history, oldest first.
  *
  * Args: `ticketId` and `paginationOpts`.
- * Returns one page of transition views. Throws no coded error.
+ * Returns one page of transition views.
+ *
+ * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
  */
 export const listTransitions = query({
   args: { ticketId: v.id("tickets"), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(transitionView),
   handler: async (ctx, args) => {
+    checkPageSize(args.paginationOpts);
     const page = await ctx.db
       .query("transitions")
       .withIndex("by_ticket_seq", (q) => q.eq("ticketId", args.ticketId))
@@ -204,12 +225,15 @@ export const listTransitions = query({
  * Every link to one outside thing, such as "which ticket belongs to this agent thread" or "every ticket with this label".
  *
  * Args: `refKind`, `ref` and `paginationOpts`.
- * Returns one page of link views. Throws no coded error.
+ * Returns one page of link views.
+ *
+ * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
  */
 export const listByRef = query({
   args: { refKind: v.string(), ref: v.string(), paginationOpts: paginationOptsValidator },
   returns: paginationResultValidator(linkView),
   handler: async (ctx, args) => {
+    checkPageSize(args.paginationOpts);
     const page = await ctx.db
       .query("links")
       .withIndex("by_ref", (q) => q.eq("refKind", args.refKind).eq("ref", args.ref))
