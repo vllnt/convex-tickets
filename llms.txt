@@ -1,15 +1,32 @@
 # @vllnt/convex-tickets
 
-> Work items for Convex that humans and AI agents open, claim, discuss, hand off and resolve. One core, three thin layers: an agent board, a support desk and project tracking.
+> Convex component for tickets and work queues that humans and AI agents open, claim, hand off and resolve: agent boards, support desks and issue tracking.
 
-`@vllnt/convex-tickets` is a publishable Convex component. A ticket (a "work item") has a queue, a named state mapped to one of six fixed categories, a holder with a claim number (the fence), an optional lease, blockers, a thread, a history and a scheduled host hook. Claims are atomic: of two racing callers exactly one wins. Requires `convex@^1.45.0` and uses `@convex-dev/rate-limiter` for open and message rate limits. 0.1.0 is a canary release (the `canary` tag only).
+A ticket has a queue, a named state mapped to one of six fixed categories (`backlog`, `unstarted`, `started`, `waiting`, `done`, `canceled`), a requester, at most one holder with a claim number (`claimSeq`, the fence), an optional lease, typed scalar fields, a typed result, blockers, a thread, a history and a scheduled host hook (one event per transition, ordered by `seq`). `claim` is one transaction: of two racing callers exactly one wins, and the loser gets a result, not an error. The component executes no work and does no auth: the host derives `actor` from its own auth and gates host moves (`assign`, `close`, `trusted`) and `view: "internal"`. Requires `convex@^1.45.0` and mounts `@convex-dev/rate-limiter` as its own child for open and message rate limits.
 
-For coding agents: this file, the API reference and the changelog are bundled in the npm package at `node_modules/@vllnt/convex-tickets/`, next to the source in `src/`. They match the installed version. Read them before writing code against this package.
+This file, the API reference and the changelog are bundled in the npm package at `node_modules/@vllnt/convex-tickets/`, next to the source in `src/`, and match the installed version.
+
+## When to use
+
+- Use it when work items pass between AI agents and people in a Convex app, and at most one party may hold each item at a time.
+- Use it when a holder can crash or go silent and its work must go back to the queue (a lease), and late writes from a former holder must be refused.
+- Use it when one record needs named states, typed fields, a typed result, a thread, blockers and a history: an agent board, a support desk or project tracking.
+- Do not use it to run the work itself (agent loops, LLM calls): use `@convex-dev/agent` for that and record the work here.
+- Do not use it for background jobs that only need retries and a concurrency cap: use `@convex-dev/workpool`.
+
+## Install
+
+```bash
+npm install @vllnt/convex-tickets@canary convex
+```
+
+Use the `canary` tag until 0.1.0 is released: npm `latest` points at the first canary, so a plain install gets an outdated build.
 
 ## Docs
 
-- [README](./README.md): What it is, installation, the refund example, the status model, guardrails, agent tools, the host hook and security
-- [API Reference](./docs/API.md): Package exports, `Tickets` methods, result unions, the `ticketEvent` payload, error codes and defaults
+- [README](./README.md): Install, quick start, the API table, common tasks, limits and gotchas, compatibility and security
+- [API reference](./docs/API.md): Package exports, `Tickets` methods, result unions, the `ticketEvent` payload, allowed moves, error codes, defaults, presets and agent tools
+- [Errors and fixes](./README.md#errors-and-fixes): Every error code and refusal reason, its cause and the fix
 - [Changelog](./CHANGELOG.md): Version history and release notes
 - [Contributing](https://github.com/vllnt/convex-tickets/blob/main/CONTRIBUTING.md): Development setup, validation commands, and release workflow notes
 
@@ -29,11 +46,6 @@ These files are on GitHub `main` and may be newer than the installed version.
 - [Example hook](https://github.com/vllnt/convex-tickets/blob/main/example/convex/hooks.ts): A host hook that records events and wakes a scripted agent
 - [Example tests](https://github.com/vllnt/convex-tickets/blob/main/example/convex/handoff_lifecycle.test.ts): End-to-end usage coverage with `convex-test`
 
-## Ecosystem
-
-- [vllnt oss](https://oss.vllnt.com/llms.txt): Index of the other vllnt open-source packages
-- [@vllnt/convex-api-keys](https://github.com/vllnt/convex-api-keys): The sibling component for API key management
-
 ## Optional
 
 - [AGENTS](https://github.com/vllnt/convex-tickets/blob/main/AGENTS.md): Agent instructions for contributors to this repository
@@ -42,3 +54,12 @@ These files are on GitHub `main` and may be newer than the installed version.
 - [Security Policy](https://github.com/vllnt/convex-tickets/blob/main/SECURITY.md): Vulnerability reporting policy
 - [Code of Conduct](https://github.com/vllnt/convex-tickets/blob/main/CODE_OF_CONDUCT.md): Community participation guidelines
 - [License](./LICENSE): MIT license
+
+## Ecosystem
+
+- [Package page](https://oss.vllnt.com/packages/convex-tickets)
+- [Release feed](https://oss.vllnt.com/packages/convex-tickets/rss.xml)
+- [All @vllnt packages](https://oss.vllnt.com/llms.txt)
+- [Search vllnt packages and docs](https://index.vllnt.com)
+- [vllnt](https://vllnt.com/llms.txt)
+- [Author](https://bntvllnt.com)
