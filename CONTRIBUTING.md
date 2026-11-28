@@ -43,13 +43,21 @@ pnpm test:watch    # watch mode
 - Ensure all checks pass:
   `pnpm typecheck && pnpm lint && pnpm test && pnpm build`
 
+## Dependency updates
+
+There is no update bot. Dependency updates are a manual pass under the 7-day
+rule: pnpm refuses a version published less than 7 days ago (`minimumReleaseAge`
+in `pnpm-workspace.yaml`; `@vllnt/*` is exempt). `convex` and the other
+dependencies the package is built on stay; an update changes their versions, not
+the set.
+
 ## Releases
 
 Maintainers only. Every publish runs in `.github/workflows/publish.yml` with npm
 trusted publishing and provenance; nothing is published from a local machine.
 
-- Canary (`@canary`): every push to `main` that touches the package or its
-  shipped docs publishes one; you can also run the workflow manually on `main`.
+- Canary (`@canary`): every push to `main` publishes one; you can also run the
+  workflow manually on `main`.
 - Stable (`@latest`): merge a PR that sets `package.json` `version` and adds a
   matching `## [X.Y.Z]` entry to `CHANGELOG.md`, then push the tag `vX.Y.Z` on
   that `main` commit.
