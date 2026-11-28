@@ -161,7 +161,8 @@ function toFilter(args: ObjectType<typeof listArgs> & { by: Exclude<ObjectType<t
  *
  * Each handler runs the matching mutation or query as the bound party, so it
  * throws the same coded errors. The `list` tool returns at most 100 tickets a
- * page (20 by default).
+ * page (20 by default): a larger `numItems` is capped at 100, and a `numItems`
+ * that is not an integer of 1 or more throws `INVALID_ARGUMENT`.
  *
  * @param tickets - The host's `Tickets` client.
  * @param binding - The party the tools act as, and the view it may read.

@@ -519,7 +519,7 @@ Reads return public messages. Internal notes need `view: "internal"`, which only
 
 | Error code or `reason` | Cause | Fix |
 | --- | --- | --- |
-| `INVALID_ARGUMENT` | A bad argument: empty `title`, `priority` not an integer 0 to 4, `claim` with no `ticketId` or `queue`, `handoff` with no target, a holder move without `claimSeq` that is not `trusted`, a malformed `link`, a blocker that ended without completing, `list` with both `state` and `category`, a `search` `limit` outside 1 to 100, or a bad `sync` limit, `retentionMs` or hook handle | Fix the argument the message names |
+| `INVALID_ARGUMENT` | A bad argument: empty `title`, `priority` not an integer 0 to 4, `claim` with no `ticketId` or `queue`, `handoff` with no target, a holder move without `claimSeq` that is not `trusted`, a malformed `link`, a blocker that ended without completing, `list` with both `state` and `category`, a `search` `limit` outside 1 to 100, a `paginationOpts.numItems` (or `list` tool `numItems`) that is not an integer of 1 or more, or a bad `sync` limit, `retentionMs` or hook handle | Fix the argument the message names |
 | `INVALID_QUEUE` | `sync` got a bad queue definition (for example `states` as an array, a missing required category, `leaseMs: 0`, an `escalateTo` that is not a queue, or `leaseMs` switching between a number and `null` while a ticket is started) | Fix the definition; the rules are under [sync](./docs/API.md#syncctx) |
 | `STATE_CATEGORY_CHANGED` | `sync` would move an existing state to another category | Add a state with a new name instead |
 | `STATE_IN_USE` | `sync` would drop a state that still has tickets | Keep the state, or move its tickets first |
@@ -598,7 +598,7 @@ Each guardrail is a queue policy value or a mount limit with a default. All defa
 
 - Peer dependency: `convex@^1.45.0`. CI builds and tests against `convex` 1.51.0.
 - Runtime dependency: `@convex-dev/rate-limiter` (`^0.4.3`), mounted by this component as its own child. You do not `app.use` it.
-- ESM only. `engines.node`: `>=18`.
+- ESM only. `engines.node`: `>=20`. Node 20 or newer; Node 22 or newer with `convex` 1.49 and later, which require it.
 - `@vllnt/convex-tickets/test` is TypeScript source that needs `convex-test` (peer `convex@^1.46.0` in 0.0.73) and Vite's `import.meta.glob`, so run it under `vitest`.
 - Release status: 0.1.0 ships on the `canary` dist-tag only and the API may change before a stable 0.1.0. Stable 0.1.0 waits until a second, different backend runs the core unchanged on another layer (desk or projects). If none does by 2027-02-27, the code moves into the first adopter and this repository is archived. See the [roadmap](https://github.com/vllnt/convex-tickets/blob/main/docs/ROADMAP.md) and the [design spec](https://github.com/vllnt/convex-tickets/blob/main/specs/active/2026-11-27-convex-tickets.md).
 

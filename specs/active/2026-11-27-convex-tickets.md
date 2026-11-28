@@ -372,7 +372,9 @@ daily cron (`tickets:purge`) runs the purge. It does nothing until `retentionMs`
 is set through `sync`. With it set, the purge deletes sealed tickets whose
 `closedAt` is older than `retentionMs`, with their messages, history and links,
 in batches of 200 rows, and reschedules itself until none is left. It is
-idempotent. A queue that never seals (`reopenWindowMs: null`) is never purged.
+idempotent. A queue that never seals on its own (`reopenWindowMs: null`) keeps a
+ticket until a host `close` seals it; from then on the ticket is purged like any
+other.
 
 ## Schema
 
@@ -604,6 +606,15 @@ is either a difference to confirm or work not done in 0.1.0.
 - **A few indexes differ in shape.** `links.by_ticket` also covers `toTicketId`,
   and `links.by_ref` also covers `ticketId`. These are implementation details
   with no effect on the API.
+- **A never-sealing queue can still be purged.** An earlier draft of the
+  retention section said a queue with `reopenWindowMs: null` is never purged. A
+  host `close` seals such a ticket, and the purge then deletes it after
+  `retentionMs`.
+- **Purging a blocker frees its dependents.** The design does not say what the
+  purge does to `blocks` links. The code removes them like `unlink`: a blocker
+  that ended without completing stops counting in its live dependents'
+  `openBlockers`, and a dependent that reaches 0 is released (`unblocked` or
+  `resumed`).
 - **`list` also filters by parent.** The design lists queue, assignee, requester
   and subject. A filter on state and category together is refused
   (`INVALID_ARGUMENT`).

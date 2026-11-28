@@ -354,7 +354,7 @@ export class Tickets<Q extends QueueMap> {
    * @param ctx - A query ctx from the host.
    * @param args - `filter` picks one index range: `{ by: "queue", queue, state? or category? }`, `{ by: "assignee", assigneeRef, category? }`, `{ by: "requester", requesterRef, category? }`, `{ by: "subject", subjectRef }` or `{ by: "parent", parentId }`. `paginationOpts` is the Convex pagination options.
    * @returns One page of tickets, with `isDone` and `continueCursor`.
-   * @throws `INVALID_ARGUMENT` when a queue filter gives both `state` and `category`.
+   * @throws `INVALID_ARGUMENT` when a queue filter gives both `state` and `category`, or `paginationOpts.numItems` is not an integer of 1 or more.
    */
   async list(
     ctx: RunQueryCtx,
@@ -384,6 +384,7 @@ export class Tickets<Q extends QueueMap> {
    * @param ctx - A query ctx from the host.
    * @param args - `ticketId`; `view` (`public` by default, `internal` adds internal notes); `paginationOpts`.
    * @returns One page of messages, with `isDone` and `continueCursor`.
+   * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
    */
   async listMessages(
     ctx: RunQueryCtx,
@@ -398,6 +399,7 @@ export class Tickets<Q extends QueueMap> {
    * @param ctx - A query ctx from the host.
    * @param args - `ticketId` and `paginationOpts`.
    * @returns One page of transitions, with `isDone` and `continueCursor`.
+   * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
    */
   async listTransitions(
     ctx: RunQueryCtx,
@@ -412,6 +414,7 @@ export class Tickets<Q extends QueueMap> {
    * @param ctx - A query ctx from the host.
    * @param args - `refKind`, `ref` and `paginationOpts`.
    * @returns One page of links, with `isDone` and `continueCursor`.
+   * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
    */
   async listByRef(
     ctx: RunQueryCtx,
