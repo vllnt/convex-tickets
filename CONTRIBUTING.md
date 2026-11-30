@@ -58,7 +58,9 @@ trusted publishing and provenance; nothing is published from a local machine any
 more.
 
 - Canary (`@canary`): every push to `main` publishes one; you can also run the
-  workflow manually on `main`.
+  workflow manually on `main`. Until a stable version exists, it also moves
+  `@latest` to that canary (needs "Allow npm dist-tag" on the npm trusted
+  publisher).
 - Stable (`@latest`): merge a PR that sets `package.json` `version` and adds a
   matching `## [X.Y.Z]` entry to `CHANGELOG.md`, then push the tag `vX.Y.Z` on
   that `main` commit.

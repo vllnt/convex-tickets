@@ -22,7 +22,7 @@ Convex component for tickets and work queues that humans and AI agents open, cla
 npm install @vllnt/convex-tickets@canary convex
 ```
 
-Use the `canary` tag until 0.1.0 is released: npm `latest` points at the first canary, so a plain install gets an outdated build. Requires `convex@^1.45.0`.
+Use the `canary` tag until 0.1.0 is released. Requires `convex@^1.45.0`.
 
 ## Quick start
 

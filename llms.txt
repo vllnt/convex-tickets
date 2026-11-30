@@ -20,7 +20,7 @@ This file, the API reference and the changelog are bundled in the npm package at
 npm install @vllnt/convex-tickets@canary convex
 ```
 
-Use the `canary` tag until 0.1.0 is released: npm `latest` points at the first canary, so a plain install gets an outdated build.
+Use the `canary` tag until 0.1.0 is released.
 
 ## Docs
 
