@@ -3,10 +3,9 @@
 ## [0.1.0] - 2026-11-28
 
 First version. Canary builds of `0.1.0` are published under the npm `canary` tag
-(install `@vllnt/convex-tickets@canary`); npm `latest` still points at the first
-canary build, so a plain install gets an outdated build. The stable `0.1.0` is
-not released yet and waits on the owner: it is held until a second, different
-backend runs the core unchanged on a different layer, under the stop rule in
+(install `@vllnt/convex-tickets@canary`). The stable `0.1.0` is not released
+yet and waits on the owner: it is held until a second, different backend runs
+the core unchanged on a different layer, under the stop rule in
 `docs/ROADMAP.md`. Internal work (CI, 100% test coverage, docs and package
 checks, manual dependency updates, a canary on every push to `main`) is not
 listed.
@@ -96,9 +95,8 @@ listed.
   claim number).
 - The publish workflow uses npm trusted publishing with provenance and holds no
   npm token; every canary from `0.1.0-canary.544e8e7` on comes from it. The two
-  earlier versions, `0.0.0-stage` and `0.1.0-canary.a3d1f0d` (still npm
-  `latest`), were published once by hand to claim the name and have no
-  provenance.
+  earlier versions, `0.0.0-stage` and `0.1.0-canary.a3d1f0d`, were published
+  once by hand to claim the name and have no provenance.
 
 ### Known gaps
 
