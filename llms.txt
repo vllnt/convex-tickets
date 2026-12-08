@@ -42,8 +42,8 @@ Use the `canary` tag until 0.1.0 is released.
 These files are on GitHub `main` and may be newer than the installed version.
 
 - [Example queues](https://github.com/vllnt/convex-tickets/blob/main/example/convex/tickets.ts): An agent queue, a human queue, a desk queue and a project queue on one mount
-- [Example refund flow](https://github.com/vllnt/convex-tickets/blob/main/example/convex/example.ts): Open, claim, ask for input, hold on a blocker and resolve
-- [Example hook](https://github.com/vllnt/convex-tickets/blob/main/example/convex/hooks.ts): A host hook that records events and wakes a scripted agent
+- [Example refund flow](https://github.com/vllnt/convex-tickets/tree/main/example/convex): Open, claim, ask for input, hold on a blocker and resolve
+- [Example hook](https://github.com/vllnt/convex-tickets/blob/main/example/convex/internal_mutations.ts): A host hook that records events and wakes a scripted agent
 - [Example tests](https://github.com/vllnt/convex-tickets/blob/main/example/convex/handoff_lifecycle.test.ts): End-to-end usage coverage with `convex-test`
 
 ## Optional

@@ -1,11 +1,32 @@
+import type {
+  FunctionArgs,
+  FunctionReference,
+  FunctionReturnType,
+  PaginationOptions,
+} from "convex/server";
 import { createFunctionHandle } from "convex/server";
-import type { FunctionArgs, FunctionReference, FunctionReturnType, PaginationOptions } from "convex/server";
+
 import type { ComponentApi } from "../component/_generated/component.js";
-import { DEFAULT_POLICY, DEFAULT_STATES, ticketsError } from "../shared.js";
-import type { Category, Limits, Party, Resolution, Scalar, TicketEvent, Visibility } from "../shared.js";
+import type {
+  Category,
+  Limits,
+  Party,
+  Resolution,
+  Scalar,
+  TicketEvent,
+  Visibility,
+} from "../shared.js";
+import {
+  DEFAULT_POLICY,
+  DEFAULT_STATES,
+  definedProps,
+  inOrder,
+  ticketsError,
+} from "../shared.js";
+
 import type {
   AnyQueue,
-  FieldsArg,
+  FieldsArgument,
   FieldsOf,
   FieldsSpec,
   PartialFieldValues,
@@ -19,22 +40,6 @@ import type {
   StatesSpec,
 } from "./types.js";
 
-export {
-  CATEGORIES,
-  DEFAULT_LIMITS,
-  DEFAULT_POLICY,
-  DEFAULT_STATES,
-  ERROR_CODES,
-  LIMIT_CEILINGS,
-  SYSTEM_PARTY,
-  TRANSITION_TYPES,
-  isTicketsError,
-  partyValidator,
-  scalarRecordValidator,
-  scalarValidator,
-  ticketEvent,
-  ticketEventValidator,
-} from "../shared.js";
 export type {
   Category,
   Limits,
@@ -50,11 +55,27 @@ export type {
   Visibility,
   WaitingOn,
 } from "../shared.js";
+export {
+  CATEGORIES,
+  DEFAULT_LIMITS,
+  DEFAULT_POLICY,
+  DEFAULT_STATES,
+  ERROR_CODES,
+  isTicketsError,
+  LIMIT_CEILINGS,
+  partyValidator,
+  scalarRecordValidator,
+  scalarValidator,
+  SYSTEM_PARTY,
+  ticketEvent,
+  ticketEventValidator,
+  TRANSITION_TYPES,
+} from "../shared.js";
 export type {
   AnyQueue,
   FieldSpec,
-  FieldValues,
   FieldsSpec,
+  FieldValues,
   PartialFieldValues,
   PolicyInput,
   QueueDefinition,
@@ -86,22 +107,31 @@ export type MoveResult = FunctionReturnType<M["move"]>;
 export type ListFilter = FunctionArgs<Qs["list"]>["filter"];
 
 /** A ticket whose fields and result are typed for queue `D`. */
-export type TypedTicket<D extends AnyQueue> = Omit<TicketView, "fields" | "result"> & {
+// eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
+export type TypedTicket<D extends AnyQueue> = Omit<
+  TicketView,
+  "fields" | "result"
+> & {
   fields: PartialFieldValues<FieldsOf<D>>;
   result?: PartialFieldValues<ResultOf<D>>;
 };
 
 /** The host function `onEvent` points at: a mutation or action taking `ticketEvent`. */
-export type EventHandler = FunctionReference<"mutation" | "action", "internal", TicketEvent>;
+export type EventHandler = FunctionReference<
+  "action" | "mutation",
+  "internal",
+  TicketEvent
+>;
 
 /** Options for a `Tickets` instance. */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions, @typescript-eslint/naming-convention -- published interface (export .); interface vs type alias is public; type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
 export interface TicketsOptions<Q extends QueueMap> {
-  /** Every queue of this mount, by name. */
-  queues: Q;
-  /** Scheduled after every transition with a `ticketEvent`. */
-  onEvent?: EventHandler;
   /** Mount-wide limits; see `DEFAULT_LIMITS`. */
   limits?: Partial<Limits>;
+  /** Scheduled after every transition with a `ticketEvent`. */
+  onEvent?: EventHandler;
+  /** Every queue of this mount, by name. */
+  queues: Q;
   /** Purge sealed tickets this long after they were closed. Off by default. */
   retentionMs?: number;
 }
@@ -121,20 +151,83 @@ export interface TicketsOptions<Q extends QueueMap> {
  * });
  */
 export function defineQueue<
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   const S extends StatesSpec | undefined = undefined,
+  // eslint-disable-next-line @typescript-eslint/naming-convention, @typescript-eslint/no-generated-empty-object-type -- published signature in dist/client/index.d.ts: the type parameter name and its Record<never, never> default stay as on main
   const F extends FieldsSpec = Record<never, never>,
+  // eslint-disable-next-line @typescript-eslint/naming-convention, @typescript-eslint/no-generated-empty-object-type -- published signature in dist/client/index.d.ts: the type parameter name and its Record<never, never> default stay as on main
   const R extends FieldsSpec = Record<never, never>,
->(definition: { states?: S; fields?: F; result?: R; policy?: PolicyInput }): NoInfer<QueueDefinition<S, F, R>> {
+>(definition: {
+  fields?: F;
+  policy?: PolicyInput;
+  result?: R;
+  states?: S;
+}): NoInfer<QueueDefinition<S, F, R>> {
   return definition;
 }
 
 function toFieldDefs(fields: FieldsSpec | undefined) {
-  return Object.entries(fields ?? {}).map(([key, spec]) => ({
-    key,
-    type: spec.type,
-    required: spec.required === true,
-    options: spec.type === "enum" ? [...spec.options] : undefined,
-  }));
+  return Object.entries(fields ?? {}).map(([key, spec]) =>
+    inOrder(
+      definedProps({
+        key,
+        options: spec.type === "enum" ? [...spec.options] : undefined,
+        required: spec.required === true,
+        type: spec.type,
+      }),
+      ["key", "type", "required", "options"],
+    ),
+  );
+}
+
+/** The key order hosts get in `toQueueDef(...).policy`, as on main. */
+const POLICY_KEYS = [
+  "leaseMs",
+  "dueInMs",
+  "reopenWindowMs",
+  "maxHops",
+  "maxReturns",
+  "maxMessages",
+  "maxOpenPerRequester",
+  "escalateTo",
+  "escalateOnDue",
+] as const;
+
+function toPolicy(policy: PolicyInput = {}) {
+  return inOrder(
+    definedProps({
+      dueInMs: policy.dueInMs,
+      escalateOnDue: policy.escalateOnDue,
+      escalateTo: policy.escalateTo,
+      leaseMs:
+        policy.leaseMs === undefined ? DEFAULT_POLICY.leaseMs : policy.leaseMs,
+      maxHops: policy.maxHops ?? DEFAULT_POLICY.maxHops,
+      maxMessages: policy.maxMessages ?? DEFAULT_POLICY.maxMessages,
+      maxOpenPerRequester:
+        policy.maxOpenPerRequester ?? DEFAULT_POLICY.maxOpenPerRequester,
+      maxReturns: policy.maxReturns ?? DEFAULT_POLICY.maxReturns,
+      reopenWindowMs:
+        policy.reopenWindowMs === undefined
+          ? DEFAULT_POLICY.reopenWindowMs
+          : policy.reopenWindowMs,
+    }),
+    POLICY_KEYS,
+  );
+}
+
+function toStates(definition: AnyQueue) {
+  if (definition.states === undefined) {
+    return DEFAULT_STATES.map(
+      // eslint-disable-next-line perfectionist/sort-objects -- hosts get toQueueDef's states with main's key order
+      (state) => ({ name: state.name, category: state.category }),
+    );
+  }
+  return Object.entries(definition.states).map(([state, spec]) =>
+    inOrder(
+      definedProps({ category: spec.category, name: state, on: spec.on }),
+      ["name", "category", "on"],
+    ),
+  );
 }
 
 /**
@@ -145,42 +238,53 @@ function toFieldDefs(fields: FieldsSpec | undefined) {
  * @returns The definition with defaults applied.
  * @throws `INVALID_QUEUE` when `states` is an array instead of a record.
  */
-export function toQueueDef(name: string, definition: AnyQueue): FunctionArgs<Api["mutations"]["sync"]>["queues"][number] {
+// eslint-disable-next-line unicorn/prevent-abbreviations -- toQueueDef is a published function (export .); a rename changes the API
+export function toQueueDef(
+  name: string,
+  definition: AnyQueue,
+): FunctionArgs<Api["mutations"]["sync"]>["queues"][number] {
   if (Array.isArray(definition.states)) {
-    throw ticketsError("INVALID_QUEUE", `queue "${name}": states is a record of state name to { category }, not an array`);
+    throw ticketsError(
+      "INVALID_QUEUE",
+      `queue "${name}": states is a record of state name to { category }, not an array`,
+    );
   }
-  const states = definition.states
-    ? Object.entries(definition.states).map(([state, spec]) => ({ name: state, category: spec.category, on: spec.on }))
-    : DEFAULT_STATES.map((s) => ({ name: s.name, category: s.category }));
-  const policy = definition.policy ?? {};
-  return {
-    name,
-    states,
-    fields: toFieldDefs(definition.fields),
-    resultFields: toFieldDefs(definition.result),
-    policy: {
-      leaseMs: policy.leaseMs === undefined ? DEFAULT_POLICY.leaseMs : policy.leaseMs,
-      dueInMs: policy.dueInMs,
-      reopenWindowMs: policy.reopenWindowMs === undefined ? DEFAULT_POLICY.reopenWindowMs : policy.reopenWindowMs,
-      maxHops: policy.maxHops ?? DEFAULT_POLICY.maxHops,
-      maxReturns: policy.maxReturns ?? DEFAULT_POLICY.maxReturns,
-      maxMessages: policy.maxMessages ?? DEFAULT_POLICY.maxMessages,
-      maxOpenPerRequester: policy.maxOpenPerRequester ?? DEFAULT_POLICY.maxOpenPerRequester,
-      escalateTo: policy.escalateTo,
-      escalateOnDue: policy.escalateOnDue,
+  return inOrder(
+    {
+      fields: toFieldDefs(definition.fields),
+      name,
+      policy: toPolicy(definition.policy),
+      resultFields: toFieldDefs(definition.result),
+      states: toStates(definition),
     },
-  };
+    ["name", "states", "fields", "resultFields", "policy"],
+  );
 }
 
-function valueFits(spec: FieldsSpec[string] | undefined, value: Scalar | undefined): boolean {
+function valueFits(
+  spec: FieldsSpec[string] | undefined,
+  value: Scalar | undefined,
+): boolean {
   if (value === undefined || value === null || spec === undefined) return true;
-  if (spec.type === "enum") return typeof value === "string" && spec.options.includes(value);
+  if (spec.type === "enum")
+    return typeof value === "string" && spec.options.includes(value);
   return typeof value === spec.type;
+}
+
+function valuesFit(
+  specs: FieldsSpec | undefined,
+  values: Record<string, Scalar> | undefined,
+): boolean {
+  return Object.entries(values ?? {}).every(([key, value]) =>
+    valueFits(specs?.[key], value),
+  );
 }
 
 function isScalar(value: unknown): value is Scalar {
   if (typeof value === "number") return Number.isFinite(value);
-  return value === null || typeof value === "string" || typeof value === "boolean";
+  return (
+    value === null || typeof value === "string" || typeof value === "boolean"
+  );
 }
 
 /**
@@ -190,22 +294,31 @@ function isScalar(value: unknown): value is Scalar {
  * @returns A scalar record, or undefined when nothing was given.
  * @throws `INVALID_FIELD` for a value that is not a string, a finite number, a boolean or null.
  */
-export function toValues(input: object | undefined): Record<string, Scalar> | undefined {
+export function toValues(
+  input: object | undefined,
+): Record<string, Scalar> | undefined {
   if (input === undefined) return undefined;
-  const values: Record<string, Scalar> = {};
-  for (const [key, value] of Object.entries(input)) {
-    if (value === undefined) continue;
-    if (!isScalar(value)) {
-      throw ticketsError("INVALID_FIELD", `${key} must be a string, a finite number, a boolean or null`);
-    }
-    values[key] = value;
+  const given = Object.entries(input).filter((entry) => entry[1] !== undefined);
+  const invalid = given.find((entry) => !isScalar(entry[1]));
+  if (invalid !== undefined) {
+    throw ticketsError(
+      "INVALID_FIELD",
+      `${invalid[0]} must be a string, a finite number, a boolean or null`,
+    );
   }
-  return values;
+  return Object.fromEntries(
+    given.filter((entry): entry is [string, Scalar] => isScalar(entry[1])),
+  );
 }
 
-type QueueName<Q extends QueueMap> = keyof Q & string;
-type Holder = { ticketId: string; actor: Party; claimSeq: number };
-type HostVouched = { ticketId: string; actor: Party; claimSeq?: number; trusted?: boolean };
+type QueueName<TQueues extends QueueMap> = keyof TQueues & string;
+type Holder = { actor: Party; claimSeq: number; ticketId: string };
+type HostVouched = {
+  actor: Party;
+  claimSeq?: number;
+  ticketId: string;
+  trusted?: boolean;
+};
 
 /**
  * The typed client for one mount of the tickets component. Generic over the
@@ -235,6 +348,7 @@ type HostVouched = { ticketId: string; actor: Party; claimSeq?: number; trusted?
  * });
  * @see https://oss.vllnt.com/packages/convex-tickets
  */
+// eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
 export class Tickets<Q extends QueueMap> {
   /** The component's function references. */
   public readonly component: ComponentApi;
@@ -269,13 +383,20 @@ export class Tickets<Q extends QueueMap> {
    * @throws `STATE_IN_USE` when a dropped state still has tickets.
    */
   async sync(ctx: RunMutationCtx): Promise<FunctionReturnType<M["sync"]>> {
-    const onEventHandle = this.options.onEvent ? await createFunctionHandle(this.options.onEvent) : undefined;
-    return await ctx.runMutation(this.component.mutations.sync, {
-      queues: Object.entries(this.queues).map(([name, definition]) => toQueueDef(name, definition)),
-      onEventHandle,
-      limits: this.options.limits,
-      retentionMs: this.options.retentionMs,
-    });
+    const onEventHandle = this.options.onEvent
+      ? await createFunctionHandle(this.options.onEvent)
+      : undefined;
+    return await ctx.runMutation(
+      this.component.mutations.sync,
+      definedProps({
+        limits: this.options.limits,
+        onEventHandle,
+        queues: Object.entries(this.queues).map(([name, definition]) =>
+          toQueueDef(name, definition),
+        ),
+        retentionMs: this.options.retentionMs,
+      }),
+    );
   }
 
   /**
@@ -295,22 +416,26 @@ export class Tickets<Q extends QueueMap> {
    * @throws `TOO_MANY_OPEN` when the requester already has `maxOpenPerRequester` active tickets in the queue.
    * @throws `TOO_MANY_BLOCKERS`, `TOO_MANY_BLOCKED` when a blocker cap would be passed.
    */
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   async open<K extends QueueName<Q>>(
     ctx: RunMutationCtx,
     args: {
-      queue: K;
       actor: Party;
+      blockedBy?: string[];
+      body?: string;
+      idempotencyKey?: string;
+      parentId?: string;
+      priority?: number;
+      queue: K;
+      subjectRef?: string;
       title: string;
       to?: StateName<Q[K]>;
-      priority?: number;
-      subjectRef?: string;
-      parentId?: string;
-      blockedBy?: string[];
-      idempotencyKey?: string;
-      body?: string;
-    } & FieldsArg<FieldsOf<Q[K]>>,
+    } & FieldsArgument<FieldsOf<Q[K]>>,
   ): Promise<string> {
-    return await ctx.runMutation(this.component.mutations.open, { ...args, fields: toValues(args.fields) });
+    return await ctx.runMutation(this.component.mutations.open, {
+      ...args,
+      ...definedProps({ fields: toValues(args.fields) }),
+    });
   }
 
   /**
@@ -323,13 +448,16 @@ export class Tickets<Q extends QueueMap> {
    */
   async get(
     ctx: RunQueryCtx,
-    args: { ticketId: string; view?: Visibility; queue?: QueueName<Q> },
-  ): Promise<TicketDetail | null> {
-    return await ctx.runQuery(this.component.queries.get, {
-      ticketId: args.ticketId,
-      view: args.view,
-      queue: args.queue,
-    });
+    args: { queue?: QueueName<Q>; ticketId: string; view?: Visibility },
+  ): Promise<null | TicketDetail> {
+    return await ctx.runQuery(
+      this.component.queries.get,
+      definedProps({
+        queue: args.queue,
+        ticketId: args.ticketId,
+        view: args.view,
+      }),
+    );
   }
 
   /**
@@ -340,12 +468,17 @@ export class Tickets<Q extends QueueMap> {
    * @param queue - The queue to narrow to.
    * @returns True when the ticket is in `queue` and its values fit the definition.
    */
-  isIn<K extends QueueName<Q>>(ticket: TicketView, queue: K): ticket is TicketView & TypedTicket<Q[K]> {
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
+  isIn<K extends QueueName<Q>>(
+    ticket: TicketView,
+    queue: K,
+  ): ticket is TicketView & TypedTicket<Q[K]> {
     if (ticket.queue !== queue) return false;
     const definition = this.queues[queue];
-    const fits = (specs: FieldsSpec | undefined, values: Record<string, Scalar> | undefined) =>
-      Object.entries(values ?? {}).every(([key, value]) => valueFits(specs?.[key], value));
-    return fits(definition?.fields, ticket.fields) && fits(definition?.result, ticket.result);
+    return (
+      valuesFit(definition?.fields, ticket.fields) &&
+      valuesFit(definition?.result, ticket.result)
+    );
   }
 
   /**
@@ -373,7 +506,12 @@ export class Tickets<Q extends QueueMap> {
    */
   async search(
     ctx: RunQueryCtx,
-    args: { text: string; queue?: QueueName<Q>; category?: Category; limit?: number },
+    args: {
+      category?: Category;
+      limit?: number;
+      queue?: QueueName<Q>;
+      text: string;
+    },
   ): Promise<TicketView[]> {
     return await ctx.runQuery(this.component.queries.search, args);
   }
@@ -388,7 +526,11 @@ export class Tickets<Q extends QueueMap> {
    */
   async listMessages(
     ctx: RunQueryCtx,
-    args: { ticketId: string; view?: Visibility; paginationOpts: PaginationOptions },
+    args: {
+      paginationOpts: PaginationOptions;
+      ticketId: string;
+      view?: Visibility;
+    },
   ): Promise<FunctionReturnType<Qs["listMessages"]>> {
     return await ctx.runQuery(this.component.queries.listMessages, args);
   }
@@ -403,7 +545,7 @@ export class Tickets<Q extends QueueMap> {
    */
   async listTransitions(
     ctx: RunQueryCtx,
-    args: { ticketId: string; paginationOpts: PaginationOptions },
+    args: { paginationOpts: PaginationOptions; ticketId: string },
   ): Promise<FunctionReturnType<Qs["listTransitions"]>> {
     return await ctx.runQuery(this.component.queries.listTransitions, args);
   }
@@ -418,7 +560,7 @@ export class Tickets<Q extends QueueMap> {
    */
   async listByRef(
     ctx: RunQueryCtx,
-    args: { refKind: string; ref: string; paginationOpts: PaginationOptions },
+    args: { paginationOpts: PaginationOptions; ref: string; refKind: string },
   ): Promise<FunctionReturnType<Qs["listByRef"]>> {
     return await ctx.runQuery(this.component.queries.listByRef, args);
   }
@@ -430,7 +572,10 @@ export class Tickets<Q extends QueueMap> {
    * @param args - `name`: the queue name.
    * @returns The queue's states, fields, result fields, policy, schema version and update time, or null.
    */
-  async getQueue(ctx: RunQueryCtx, args: { name: QueueName<Q> }): Promise<FunctionReturnType<Qs["getQueue"]>> {
+  async getQueue(
+    ctx: RunQueryCtx,
+    args: { name: QueueName<Q> },
+  ): Promise<FunctionReturnType<Qs["getQueue"]>> {
     return await ctx.runQuery(this.component.queries.getQueue, args);
   }
 
@@ -447,9 +592,10 @@ export class Tickets<Q extends QueueMap> {
    * @throws `WRONG_QUEUE` when `queue` is given and the ticket is in another queue.
    * @throws `UNKNOWN_STATE`, `INVALID_TARGET` when `to` is not a state of the queue, or is not a started state.
    */
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   async claim<K extends QueueName<Q> = QueueName<Q>>(
     ctx: RunMutationCtx,
-    args: { actor: Party; ticketId?: string; queue?: K; to?: StateName<Q[K]> },
+    args: { actor: Party; queue?: K; ticketId?: string; to?: StateName<Q[K]> },
   ): Promise<ClaimResult> {
     return await ctx.runMutation(this.component.mutations.claim, args);
   }
@@ -466,7 +612,10 @@ export class Tickets<Q extends QueueMap> {
    * @throws `INVALID_MOVE` when the ticket is not in a category this verb accepts.
    * @throws `NOT_HOLDER` when `actor` does not hold the ticket.
    */
-  async renew(ctx: RunMutationCtx, args: Holder): Promise<FunctionReturnType<M["renew"]>> {
+  async renew(
+    ctx: RunMutationCtx,
+    args: Holder,
+  ): Promise<FunctionReturnType<M["renew"]>> {
     return await ctx.runMutation(this.component.mutations.renew, args);
   }
 
@@ -485,7 +634,10 @@ export class Tickets<Q extends QueueMap> {
    * @throws `TOO_LONG` when `reason` is over the string limit.
    * @throws `UNKNOWN_STATE`, `INVALID_TARGET` when `to` is not a state of the queue, or is not an unstarted state.
    */
-  async release(ctx: RunMutationCtx, args: HostVouched & { to?: string; reason?: string }): Promise<MoveResult> {
+  async release(
+    ctx: RunMutationCtx,
+    args: HostVouched & { reason?: string; to?: string },
+  ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.release, args);
   }
 
@@ -503,11 +655,17 @@ export class Tickets<Q extends QueueMap> {
    */
   async assign(
     ctx: RunMutationCtx,
-    args: { ticketId: string; actor: Party; assignee: Party | null; reason?: string },
+    args: {
+      actor: Party;
+      assignee: null | Party;
+      reason?: string;
+      ticketId: string;
+    },
   ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.assign, args);
   }
 
+  // eslint-disable-next-line write-good-comments/write-good-comments -- this TSDoc ships in the published dist/client/index.d.ts, so its wording stays
   /**
    * Change the state inside one category, or between backlog and unstarted.
    *
@@ -523,6 +681,7 @@ export class Tickets<Q extends QueueMap> {
    * @throws `INVALID_ARGUMENT` when `claimSeq` is missing on a call that is not `trusted`.
    * @throws `CLAIM_LOST`, `NOT_HOLDER` when a held ticket is moved without its holder's current `claimSeq` and `actor`.
    */
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   async move<K extends QueueName<Q> = QueueName<Q>>(
     ctx: RunMutationCtx,
     args: HostVouched & { queue?: K; to: StateName<Q[K]> },
@@ -549,9 +708,15 @@ export class Tickets<Q extends QueueMap> {
    * @throws `UNKNOWN_STATE`, `INVALID_TARGET` when `to` is not a state of the queue, or is not a waiting state that waits on the requester.
    * @throws `NO_LANDING_STATE` when the queue has no waiting state for the requester.
    */
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   async requestInput<K extends QueueName<Q> = QueueName<Q>>(
     ctx: RunMutationCtx,
-    args: Holder & { queue?: K; body: string; fields?: (keyof FieldsOf<Q[K]> & string)[]; to?: StateName<Q[K]> },
+    args: Holder & {
+      body: string;
+      fields?: (keyof FieldsOf<Q[K]> & string)[];
+      queue?: K;
+      to?: StateName<Q[K]>;
+    },
   ): Promise<FunctionReturnType<M["requestInput"]>> {
     return await ctx.runMutation(this.component.mutations.requestInput, args);
   }
@@ -570,19 +735,24 @@ export class Tickets<Q extends QueueMap> {
    * @throws `UNKNOWN_FIELD`, `INVALID_FIELD`, `MISSING_FIELD`, `TOO_MANY_FIELDS` when `fields` does not fit the queue (the client also throws `INVALID_FIELD` for a value that is not a scalar).
    * @throws `RATE_LIMITED` when `actor` is over the messages-per-minute limit; the error data carries `retryAt`.
    */
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   async reply<K extends QueueName<Q> = QueueName<Q>>(
     ctx: RunMutationCtx,
     args: {
-      ticketId: string;
       actor: Party;
       body: string;
-      queue?: K;
-      visibility?: Visibility;
       fields?: PartialFieldValues<FieldsOf<Q[K]>>;
       idempotencyKey?: string;
+      queue?: K;
+      ticketId: string;
+      visibility?: Visibility;
     },
   ): Promise<ReplyResult> {
-    return await ctx.runMutation(this.component.mutations.reply, { ...args, fields: toValues(args.fields) });
+    const { fields, ...rest } = args;
+    return await ctx.runMutation(this.component.mutations.reply, {
+      ...rest,
+      ...definedProps({ fields: toValues(fields) }),
+    });
   }
 
   /**
@@ -608,7 +778,12 @@ export class Tickets<Q extends QueueMap> {
    */
   async hold(
     ctx: RunMutationCtx,
-    args: Holder & { blockers?: string[]; waitingOn?: "blockers" | "external"; to?: string; reason?: string },
+    args: Holder & {
+      blockers?: string[];
+      reason?: string;
+      to?: string;
+      waitingOn?: "blockers" | "external";
+    },
   ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.hold, args);
   }
@@ -628,7 +803,10 @@ export class Tickets<Q extends QueueMap> {
    * @throws `TOO_LONG` when `reason` is over the string limit.
    * @throws `UNKNOWN_STATE`, `INVALID_TARGET` when `to` is not a state of the queue, or is not a started state.
    */
-  async resume(ctx: RunMutationCtx, args: HostVouched & { to?: string; reason?: string }): Promise<MoveResult> {
+  async resume(
+    ctx: RunMutationCtx,
+    args: HostVouched & { reason?: string; to?: string },
+  ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.resume, args);
   }
 
@@ -648,11 +826,21 @@ export class Tickets<Q extends QueueMap> {
    * @throws `UNKNOWN_QUEUE` when `toQueue` was never synced.
    * @throws `UNKNOWN_FIELD`, `INVALID_FIELD`, `MISSING_FIELD`, `TOO_MANY_FIELDS`, `TOO_LONG` when `fields` does not fit the target queue (the client also throws `INVALID_FIELD` for a value that is not a scalar).
    */
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   async handoff<K extends QueueName<Q> = QueueName<Q>>(
     ctx: RunMutationCtx,
-    args: Holder & { toQueue?: K; toParty?: Party; fields?: PartialFieldValues<FieldsOf<Q[K]>>; reason?: string },
+    args: Holder & {
+      fields?: PartialFieldValues<FieldsOf<Q[K]>>;
+      reason?: string;
+      toParty?: Party;
+      toQueue?: K;
+    },
   ): Promise<HandoffResult> {
-    return await ctx.runMutation(this.component.mutations.handoff, { ...args, fields: toValues(args.fields) });
+    const { fields, ...rest } = args;
+    return await ctx.runMutation(this.component.mutations.handoff, {
+      ...rest,
+      ...definedProps({ fields: toValues(fields) }),
+    });
   }
 
   /**
@@ -673,17 +861,22 @@ export class Tickets<Q extends QueueMap> {
    * @throws `RATE_LIMITED` when `body` is given and `actor` is over the messages-per-minute limit; the error data carries `retryAt`.
    * @throws `UNKNOWN_STATE`, `INVALID_TARGET` when `to` is not a state of the queue, or is not a done state.
    */
+  // eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/index.d.ts; this change renames nothing there
   async resolve<K extends QueueName<Q> = QueueName<Q>>(
     ctx: RunMutationCtx,
     args: Holder & {
+      body?: string;
       queue?: K;
       resolution: Resolution;
       result?: PartialFieldValues<ResultOf<Q[K]>>;
-      body?: string;
       to?: StateName<Q[K]>;
     },
   ): Promise<MoveResult> {
-    return await ctx.runMutation(this.component.mutations.resolve, { ...args, result: toValues(args.result) });
+    const { result, ...rest } = args;
+    return await ctx.runMutation(this.component.mutations.resolve, {
+      ...rest,
+      ...definedProps({ result: toValues(result) }),
+    });
   }
 
   /**
@@ -702,7 +895,13 @@ export class Tickets<Q extends QueueMap> {
    */
   async reopen(
     ctx: RunMutationCtx,
-    args: { ticketId: string; actor: Party; trusted?: boolean; to?: string; reason?: string },
+    args: {
+      actor: Party;
+      reason?: string;
+      ticketId: string;
+      to?: string;
+      trusted?: boolean;
+    },
   ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.reopen, args);
   }
@@ -717,7 +916,10 @@ export class Tickets<Q extends QueueMap> {
    * @throws `SEALED` when the ticket is closed.
    * @throws `INVALID_MOVE` when the ticket is not done or canceled.
    */
-  async close(ctx: RunMutationCtx, args: { ticketId: string; actor: Party }): Promise<MoveResult> {
+  async close(
+    ctx: RunMutationCtx,
+    args: { actor: Party; ticketId: string },
+  ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.close, args);
   }
 
@@ -736,7 +938,13 @@ export class Tickets<Q extends QueueMap> {
    */
   async cancel(
     ctx: RunMutationCtx,
-    args: { ticketId: string; actor: Party; trusted?: boolean; to?: string; reason?: string },
+    args: {
+      actor: Party;
+      reason?: string;
+      ticketId: string;
+      to?: string;
+      trusted?: boolean;
+    },
   ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.cancel, args);
   }
@@ -756,7 +964,10 @@ export class Tickets<Q extends QueueMap> {
    * @throws `TOO_LONG` when `reason` is over the string limit.
    * @throws `NO_ESCALATION` when the queue has no `escalateTo`.
    */
-  async escalate(ctx: RunMutationCtx, args: HostVouched & { reason: string }): Promise<MoveResult> {
+  async escalate(
+    ctx: RunMutationCtx,
+    args: HostVouched & { reason: string },
+  ): Promise<MoveResult> {
     return await ctx.runMutation(this.component.mutations.escalate, args);
   }
 
@@ -776,13 +987,13 @@ export class Tickets<Q extends QueueMap> {
   async link(
     ctx: RunMutationCtx,
     args: {
-      ticketId: string;
       actor: Party;
-      relation: "blocks" | "duplicates" | "relates" | "ref";
-      toTicketId?: string;
-      refKind?: string;
-      ref?: string;
       label?: string;
+      ref?: string;
+      refKind?: string;
+      relation: "blocks" | "duplicates" | "ref" | "relates";
+      ticketId: string;
+      toTicketId?: string;
     },
   ): Promise<string> {
     return await ctx.runMutation(this.component.mutations.link, args);

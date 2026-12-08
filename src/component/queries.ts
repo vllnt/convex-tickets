@@ -1,15 +1,43 @@
-import { paginationOptsValidator, paginationResultValidator } from "convex/server";
-import type { PaginationOptions } from "convex/server";
+import type {
+  NamedTableInfo,
+  PaginationOptions,
+  QueryInitializer,
+} from "convex/server";
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from "convex/server";
+import type { Infer } from "convex/values";
 import { v } from "convex/values";
-import { categoryValidator, ticketsError, visibilityValidator } from "../shared.js";
-import type { Doc } from "./_generated/dataModel.js";
-import { query } from "./_generated/server.js";
-import { linkView, messageView, queueView, ticketDetail, ticketView, transitionView } from "./validators.js";
-import { toLinkView, toMessageView, toTicketView, toTransitionView } from "./views.js";
 
-/** How many recent messages `get` returns. Page the rest with `listMessages`. */
+import { definedProps } from "../shared.js";
+import {
+  categoryValidator,
+  ticketsError,
+  visibilityValidator,
+} from "../shared.js";
+
+import type { DataModel, Doc, Id } from "./_generated/dataModel.js";
+import type { QueryCtx } from "./_generated/server.js";
+import { query } from "./_generated/server.js";
+import {
+  linkView,
+  messageView,
+  queueView,
+  ticketDetail,
+  ticketView,
+  transitionView,
+} from "./validators.js";
+import {
+  toLinkView,
+  toMessageView,
+  toTicketView,
+  toTransitionView,
+} from "./views.js";
+
+/** The number of recent messages `get` returns. Page the rest with `listMessages`. */
 export const GET_MESSAGES = 20;
-/** How many links, and how many blockers, `get` returns. */
+/** The number of links, and of blockers, `get` returns. */
 export const GET_LINKS = 100;
 
 /**
@@ -21,7 +49,10 @@ export const GET_LINKS = 100;
 function checkPageSize(paginationOpts: PaginationOptions): void {
   const { numItems } = paginationOpts;
   if (!Number.isInteger(numItems) || numItems < 1) {
-    throw ticketsError("INVALID_ARGUMENT", `paginationOpts.numItems must be an integer of 1 or more, got ${String(numItems)}`);
+    throw ticketsError(
+      "INVALID_ARGUMENT",
+      `paginationOpts.numItems must be an integer of 1 or more, got ${String(numItems)}`,
+    );
   }
 }
 
@@ -36,57 +67,115 @@ function checkPageSize(paginationOpts: PaginationOptions): void {
  */
 export const get = query({
   args: {
+    queue: v.optional(v.string()),
     ticketId: v.id("tickets"),
     view: v.optional(visibilityValidator),
-    queue: v.optional(v.string()),
   },
-  returns: v.union(ticketDetail, v.null()),
   handler: async (ctx, args) => {
     const ticket = await ctx.db.get("tickets", args.ticketId);
     if (!ticket) return null;
     if (args.queue !== undefined && ticket.queue !== args.queue) {
-      throw ticketsError("WRONG_QUEUE", `the ticket is in queue "${ticket.queue}", not "${args.queue}"`);
+      throw ticketsError(
+        "WRONG_QUEUE",
+        `the ticket is in queue "${ticket.queue}", not "${args.queue}"`,
+      );
     }
-    const id = ticket._id;
-    const messagesQuery =
-      args.view === "internal"
-        ? ctx.db.query("messages").withIndex("by_ticket_seq", (q) => q.eq("ticketId", id))
-        : ctx.db.query("messages").withIndex("by_ticket_visibility", (q) => q.eq("ticketId", id).eq("visibility", "public"));
-    const [lease, links, blockerLinks, messages] = await Promise.all([
-      ctx.db.query("leases").withIndex("by_ticket", (q) => q.eq("ticketId", id)).unique(),
-      ctx.db.query("links").withIndex("by_ticket", (q) => q.eq("ticketId", id)).take(GET_LINKS),
-      ctx.db.query("links").withIndex("by_target", (q) => q.eq("toTicketId", id).eq("relation", "blocks")).take(GET_LINKS),
-      messagesQuery.order("desc").take(GET_MESSAGES),
-    ]);
-    const blockerRows = await Promise.all(blockerLinks.map((l) => ctx.db.get("tickets", l.ticketId)));
-    const blockers = blockerLinks.flatMap((l, i) => {
-      const b = blockerRows[i];
-      if (!b) return [];
-      return [
-        {
-          linkId: l._id,
-          ticketId: b._id,
-          state: b.state,
-          category: b.category,
-          resolution: b.resolution,
-          completed: b.category === "done" && b.resolution === "completed",
-        },
-      ];
-    });
-    return {
-      ticket: toTicketView(ticket),
+    const [lease, links, blockerLinks, messages] = await detailRows(
+      ctx,
+      ticket._id,
+      args.view,
+    );
+    return definedProps({
+      blockers: await blockerViews(ctx, blockerLinks),
       leaseExpiresAt: lease?.expiresAt,
       links: links.map(toLinkView),
-      blockers,
       messages: messages.reverse().map(toMessageView),
-    };
+      ticket: toTicketView(ticket),
+    });
   },
+  returns: v.union(ticketDetail, v.null()),
 });
 
+/** Read the lease, the links, the blocks links into the ticket and the newest messages `view` may see. */
+async function detailRows(
+  ctx: QueryCtx,
+  id: Id<"tickets">,
+  view: "internal" | "public" | undefined,
+) {
+  return await Promise.all([
+    ctx.db
+      .query("leases")
+      .withIndex("by_ticket", (q) => q.eq("ticketId", id))
+      .unique(),
+    ctx.db
+      .query("links")
+      .withIndex("by_ticket", (q) => q.eq("ticketId", id))
+      .take(GET_LINKS),
+    ctx.db
+      .query("links")
+      .withIndex("by_target", (q) =>
+        q.eq("toTicketId", id).eq("relation", "blocks"),
+      )
+      .take(GET_LINKS),
+    messagesFor(ctx, id, view).order("desc").take(GET_MESSAGES),
+  ]);
+}
+
+/** The messages of ticket `id` that `view` may see: every message for `internal`, the public ones otherwise. */
+function messagesFor(
+  ctx: QueryCtx,
+  id: Id<"tickets">,
+  view: "internal" | "public" | undefined,
+) {
+  return view === "internal"
+    ? ctx.db
+        .query("messages")
+        .withIndex("by_ticket_seq", (q) => q.eq("ticketId", id))
+    : ctx.db
+        .query("messages")
+        .withIndex("by_ticket_visibility", (q) =>
+          q.eq("ticketId", id).eq("visibility", "public"),
+        );
+}
+
+/** The blockers of a ticket, read through its blocks links. Links to deleted tickets are skipped. */
+async function blockerViews(ctx: QueryCtx, blockerLinks: Doc<"links">[]) {
+  const blockerRows = await Promise.all(
+    blockerLinks.map((l) => ctx.db.get("tickets", l.ticketId)),
+  );
+  return blockerLinks.flatMap((l, index) => {
+    const b = blockerRows[index];
+    if (!b) return [];
+    return [
+      definedProps({
+        category: b.category,
+        completed: b.category === "done" && b.resolution === "completed",
+        linkId: l._id,
+        resolution: b.resolution,
+        state: b.state,
+        ticketId: b._id,
+      }),
+    ];
+  });
+}
+
 const listFilter = v.union(
-  v.object({ by: v.literal("queue"), queue: v.string(), state: v.optional(v.string()), category: v.optional(categoryValidator) }),
-  v.object({ by: v.literal("assignee"), assigneeRef: v.string(), category: v.optional(categoryValidator) }),
-  v.object({ by: v.literal("requester"), requesterRef: v.string(), category: v.optional(categoryValidator) }),
+  v.object({
+    by: v.literal("queue"),
+    category: v.optional(categoryValidator),
+    queue: v.string(),
+    state: v.optional(v.string()),
+  }),
+  v.object({
+    assigneeRef: v.string(),
+    by: v.literal("assignee"),
+    category: v.optional(categoryValidator),
+  }),
+  v.object({
+    by: v.literal("requester"),
+    category: v.optional(categoryValidator),
+    requesterRef: v.string(),
+  }),
   v.object({ by: v.literal("subject"), subjectRef: v.string() }),
   v.object({ by: v.literal("parent"), parentId: v.id("tickets") }),
 );
@@ -102,47 +191,74 @@ const listFilter = v.union(
  */
 export const list = query({
   args: { filter: listFilter, paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(ticketView),
   handler: async (ctx, { filter, paginationOpts }) => {
     checkPageSize(paginationOpts);
-    const tickets = ctx.db.query("tickets");
-    const ranged = (() => {
-      switch (filter.by) {
-        case "queue": {
-          if (filter.state !== undefined && filter.category !== undefined) {
-            throw ticketsError("INVALID_ARGUMENT", "filter by state or by category, not both");
-          }
-          const { queue, state, category } = filter;
-          if (state !== undefined) {
-            return tickets.withIndex("by_queue_state", (q) => q.eq("queue", queue).eq("state", state));
-          }
-          if (category !== undefined) {
-            return tickets.withIndex("by_queue_category", (q) => q.eq("queue", queue).eq("category", category));
-          }
-          return tickets.withIndex("by_queue_state", (q) => q.eq("queue", queue));
-        }
-        case "assignee": {
-          const { assigneeRef, category } = filter;
-          return tickets.withIndex("by_assignee", (q) =>
-            category === undefined ? q.eq("assigneeRef", assigneeRef) : q.eq("assigneeRef", assigneeRef).eq("category", category),
-          );
-        }
-        case "requester": {
-          const { requesterRef, category } = filter;
-          return tickets.withIndex("by_requester", (q) =>
-            category === undefined ? q.eq("requesterRef", requesterRef) : q.eq("requesterRef", requesterRef).eq("category", category),
-          );
-        }
-        case "subject":
-          return tickets.withIndex("by_subject", (q) => q.eq("subjectRef", filter.subjectRef));
-        case "parent":
-          return tickets.withIndex("by_parent", (q) => q.eq("parentId", filter.parentId));
-      }
-    })();
+    const ranged = rangeOf(ctx.db.query("tickets"), filter);
     const page = await ranged.paginate(paginationOpts);
     return { ...page, page: page.page.map(toTicketView) };
   },
+  returns: paginationResultValidator(ticketView),
 });
+
+type TicketsQuery = QueryInitializer<NamedTableInfo<DataModel, "tickets">>;
+type ListFilter = Infer<typeof listFilter>;
+
+/** The one index range a list filter reads. */
+function rangeOf(tickets: TicketsQuery, filter: ListFilter) {
+  switch (filter.by) {
+    case "assignee": {
+      const { assigneeRef, category } = filter;
+      return tickets.withIndex("by_assignee", (q) =>
+        category === undefined
+          ? q.eq("assigneeRef", assigneeRef)
+          : q.eq("assigneeRef", assigneeRef).eq("category", category),
+      );
+    }
+    case "parent":
+      return tickets.withIndex("by_parent", (q) =>
+        q.eq("parentId", filter.parentId),
+      );
+    case "queue":
+      return queueRange(tickets, filter);
+    case "requester": {
+      const { category, requesterRef } = filter;
+      return tickets.withIndex("by_requester", (q) =>
+        category === undefined
+          ? q.eq("requesterRef", requesterRef)
+          : q.eq("requesterRef", requesterRef).eq("category", category),
+      );
+    }
+    case "subject":
+      return tickets.withIndex("by_subject", (q) =>
+        q.eq("subjectRef", filter.subjectRef),
+      );
+  }
+}
+
+/** The index range of a queue filter: by state, by category, or the whole queue. */
+function queueRange(
+  tickets: TicketsQuery,
+  filter: Extract<ListFilter, { by: "queue" }>,
+) {
+  if (filter.state !== undefined && filter.category !== undefined) {
+    throw ticketsError(
+      "INVALID_ARGUMENT",
+      "filter by state or by category, not both",
+    );
+  }
+  const { category, queue, state } = filter;
+  if (state !== undefined) {
+    return tickets.withIndex("by_queue_state", (q) =>
+      q.eq("queue", queue).eq("state", state),
+    );
+  }
+  if (category !== undefined) {
+    return tickets.withIndex("by_queue_category", (q) =>
+      q.eq("queue", queue).eq("category", category),
+    );
+  }
+  return tickets.withIndex("by_queue_state", (q) => q.eq("queue", queue));
+}
 
 /**
  * Full-text search over titles, optionally inside one queue and category.
@@ -154,27 +270,33 @@ export const list = query({
  */
 export const search = query({
   args: {
-    text: v.string(),
-    queue: v.optional(v.string()),
     category: v.optional(categoryValidator),
     limit: v.optional(v.number()),
+    queue: v.optional(v.string()),
+    text: v.string(),
   },
-  returns: v.array(ticketView),
   handler: async (ctx, args) => {
     const limit = args.limit ?? 20;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-      throw ticketsError("INVALID_ARGUMENT", "limit must be an integer from 1 to 100");
+      throw ticketsError(
+        "INVALID_ARGUMENT",
+        "limit must be an integer from 1 to 100",
+      );
     }
     const rows: Doc<"tickets">[] = await ctx.db
       .query("tickets")
       .withSearchIndex("search_title", (q) => {
         const base = q.search("title", args.text);
-        const inQueue = args.queue === undefined ? base : base.eq("queue", args.queue);
-        return args.category === undefined ? inQueue : inQueue.eq("category", args.category);
+        const inQueue =
+          args.queue === undefined ? base : base.eq("queue", args.queue);
+        return args.category === undefined
+          ? inQueue
+          : inQueue.eq("category", args.category);
       })
       .take(limit);
     return rows.map(toTicketView);
   },
+  returns: v.array(ticketView),
 });
 
 /**
@@ -186,18 +308,28 @@ export const search = query({
  * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
  */
 export const listMessages = query({
-  args: { ticketId: v.id("tickets"), view: v.optional(visibilityValidator), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(messageView),
+  args: {
+    paginationOpts: paginationOptsValidator,
+    ticketId: v.id("tickets"),
+    view: v.optional(visibilityValidator),
+  },
   handler: async (ctx, args) => {
     checkPageSize(args.paginationOpts);
     const id = args.ticketId;
     const ranged =
       args.view === "internal"
-        ? ctx.db.query("messages").withIndex("by_ticket_seq", (q) => q.eq("ticketId", id))
-        : ctx.db.query("messages").withIndex("by_ticket_visibility", (q) => q.eq("ticketId", id).eq("visibility", "public"));
+        ? ctx.db
+            .query("messages")
+            .withIndex("by_ticket_seq", (q) => q.eq("ticketId", id))
+        : ctx.db
+            .query("messages")
+            .withIndex("by_ticket_visibility", (q) =>
+              q.eq("ticketId", id).eq("visibility", "public"),
+            );
     const page = await ranged.paginate(args.paginationOpts);
     return { ...page, page: page.page.map(toMessageView) };
   },
+  returns: paginationResultValidator(messageView),
 });
 
 /**
@@ -209,8 +341,7 @@ export const listMessages = query({
  * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
  */
 export const listTransitions = query({
-  args: { ticketId: v.id("tickets"), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(transitionView),
+  args: { paginationOpts: paginationOptsValidator, ticketId: v.id("tickets") },
   handler: async (ctx, args) => {
     checkPageSize(args.paginationOpts);
     const page = await ctx.db
@@ -219,6 +350,7 @@ export const listTransitions = query({
       .paginate(args.paginationOpts);
     return { ...page, page: page.page.map(toTransitionView) };
   },
+  returns: paginationResultValidator(transitionView),
 });
 
 /**
@@ -230,16 +362,22 @@ export const listTransitions = query({
  * @throws `INVALID_ARGUMENT` when `paginationOpts.numItems` is not an integer of 1 or more.
  */
 export const listByRef = query({
-  args: { refKind: v.string(), ref: v.string(), paginationOpts: paginationOptsValidator },
-  returns: paginationResultValidator(linkView),
+  args: {
+    paginationOpts: paginationOptsValidator,
+    ref: v.string(),
+    refKind: v.string(),
+  },
   handler: async (ctx, args) => {
     checkPageSize(args.paginationOpts);
     const page = await ctx.db
       .query("links")
-      .withIndex("by_ref", (q) => q.eq("refKind", args.refKind).eq("ref", args.ref))
+      .withIndex("by_ref", (q) =>
+        q.eq("refKind", args.refKind).eq("ref", args.ref),
+      )
       .paginate(args.paginationOpts);
     return { ...page, page: page.page.map(toLinkView) };
   },
+  returns: paginationResultValidator(linkView),
 });
 
 /**
@@ -250,7 +388,6 @@ export const listByRef = query({
  */
 export const getQueue = query({
   args: { name: v.string() },
-  returns: v.union(queueView, v.null()),
   handler: async (ctx, args) => {
     const queue = await ctx.db
       .query("queues")
@@ -258,13 +395,14 @@ export const getQueue = query({
       .unique();
     if (!queue) return null;
     return {
-      name: queue.name,
-      states: queue.states,
       fields: queue.fields,
-      resultFields: queue.resultFields,
+      name: queue.name,
       policy: queue.policy,
+      resultFields: queue.resultFields,
       schemaVersion: queue.schemaVersion,
+      states: queue.states,
       updatedAt: queue.updatedAt,
     };
   },
+  returns: v.union(queueView, v.null()),
 });

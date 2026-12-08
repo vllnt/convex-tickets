@@ -10,10 +10,7 @@
     "sourceMap": true,
     "outDir": "dist",
     "rootDir": "src",
-    "skipLibCheck": true,
-    // Convex types `v.optional(x)` as `prop?: T`, and `ctx.db.patch` unsets a
-    // field when given `undefined`; this flag rejects both patterns.
-    "exactOptionalPropertyTypes": false
+    "skipLibCheck": true
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist"]

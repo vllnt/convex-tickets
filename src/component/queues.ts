@@ -1,17 +1,28 @@
-import { DEFAULT_LIMITS, LIMIT_CEILINGS, ticketsError } from "../shared.js";
 import type { Category, Limits, ScalarRecord, WaitingOn } from "../shared.js";
+import { DEFAULT_LIMITS, LIMIT_CEILINGS, ticketsError } from "../shared.js";
+import { definedProps } from "../shared.js";
+
 import type { Doc } from "./_generated/dataModel.js";
 import type { QueryCtx } from "./_generated/server.js";
-import type { FieldDef, QueueDef, StateDef } from "./validators.js";
+import type {
+  FieldDefinition,
+  QueueDefinition,
+  StateDefinition,
+} from "./validators.js";
 
 /** Categories every queue must cover. `backlog` and `waiting` are optional. */
-const REQUIRED_CATEGORIES: readonly Category[] = ["unstarted", "started", "done", "canceled"];
+const REQUIRED_CATEGORIES: readonly Category[] = [
+  "unstarted",
+  "started",
+  "done",
+  "canceled",
+];
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_:.\- ]*$/;
 
-const KEY_PATTERN = /^[\x20-\x7E]{1,1024}$/;
+const KEY_PATTERN = /^[\u0020-\u007E]{1,1024}$/;
 
-/** Convex stores a field name only when it is 1 to 1024 printable ASCII characters and does not start with `$` or `_`. */
+/** Convex stores a field name only when the name has 1 to 1024 printable ASCII characters and does not start with `$` or `_`. */
 function isStorableKey(key: string): boolean {
   return KEY_PATTERN.test(key) && !key.startsWith("$") && !key.startsWith("_");
 }
@@ -24,12 +35,19 @@ function isStorableKey(key: string): boolean {
  * @returns The queue row.
  * @throws `UNKNOWN_QUEUE` when `sync` never wrote the queue.
  */
-export async function loadQueue(ctx: QueryCtx, name: string): Promise<Doc<"queues">> {
+export async function loadQueue(
+  ctx: QueryCtx,
+  name: string,
+): Promise<Doc<"queues">> {
   const queue = await ctx.db
     .query("queues")
     .withIndex("by_name", (q) => q.eq("name", name))
     .unique();
-  if (!queue) throw ticketsError("UNKNOWN_QUEUE", `queue "${name}" is not defined; run sync`);
+  if (!queue)
+    throw ticketsError(
+      "UNKNOWN_QUEUE",
+      `queue "${name}" is not defined; run sync`,
+    );
   return queue;
 }
 
@@ -44,12 +62,21 @@ export async function loadConfig(
 ): Promise<{ limits: Limits; onEventHandle?: string; retentionMs?: number }> {
   const row = await ctx.db.query("config").first();
   if (!row) return { limits: { ...DEFAULT_LIMITS } };
-  return { limits: row.limits, onEventHandle: row.onEventHandle, retentionMs: row.retentionMs };
+  return definedProps({
+    limits: row.limits,
+    onEventHandle: row.onEventHandle,
+    retentionMs: row.retentionMs,
+  });
 }
 
-function waitMatches(state: StateDef, waitingOn: WaitingOn | undefined): boolean {
+function waitMatches(
+  state: StateDefinition,
+  waitingOn: undefined | WaitingOn,
+): boolean {
   if (state.on === undefined || waitingOn === undefined) return true;
-  return waitingOn === "requester" ? state.on === "requester" : state.on === "external";
+  return waitingOn === "requester"
+    ? state.on === "requester"
+    : state.on === "external";
 }
 
 /**
@@ -68,29 +95,43 @@ function waitMatches(state: StateDef, waitingOn: WaitingOn | undefined): boolean
 export function landingState(
   queue: Doc<"queues">,
   category: Category,
-  to?: string,
-  waitingOn?: WaitingOn,
+  { to, waitingOn }: { to?: string; waitingOn?: WaitingOn } = {},
 ): string {
-  if (to !== undefined) {
-    const state = queue.states.find((s) => s.name === to);
-    if (!state) throw ticketsError("UNKNOWN_STATE", `queue "${queue.name}" has no state "${to}"`);
-    if (state.category !== category || !waitMatches(state, waitingOn)) {
-      throw ticketsError(
-        "INVALID_TARGET",
-        `state "${to}" is ${state.category}; this move needs a ${category} state`,
-      );
-    }
-    return state.name;
-  }
+  if (to !== undefined)
+    return namedState(queue, category, definedProps({ to, waitingOn }));
   const inCategory = queue.states.filter((s) => s.category === category);
   const landing =
     inCategory.find((s) => s.on !== undefined && waitMatches(s, waitingOn)) ??
     inCategory.find((s) => s.on === undefined);
   const chosen = category === "waiting" ? landing : inCategory[0];
   if (!chosen) {
-    throw ticketsError("NO_LANDING_STATE", `queue "${queue.name}" has no ${category} state for this move`);
+    throw ticketsError(
+      "NO_LANDING_STATE",
+      `queue "${queue.name}" has no ${category} state for this move`,
+    );
   }
   return chosen.name;
+}
+
+/** The state the caller named with `to`, checked against the move's category and wait. */
+function namedState(
+  queue: Doc<"queues">,
+  category: Category,
+  { to, waitingOn }: { to: string; waitingOn?: WaitingOn },
+): string {
+  const state = queue.states.find((s) => s.name === to);
+  if (!state)
+    throw ticketsError(
+      "UNKNOWN_STATE",
+      `queue "${queue.name}" has no state "${to}"`,
+    );
+  if (state.category !== category || !waitMatches(state, waitingOn)) {
+    throw ticketsError(
+      "INVALID_TARGET",
+      `state "${to}" is ${state.category}; this move needs a ${category} state`,
+    );
+  }
+  return state.name;
 }
 
 /**
@@ -101,9 +142,13 @@ export function landingState(
  * @returns The state definition, with its category.
  * @throws `UNKNOWN_STATE` when the queue has no such state.
  */
-export function stateOf(queue: Doc<"queues">, name: string): StateDef {
+export function stateOf(queue: Doc<"queues">, name: string): StateDefinition {
   const state = queue.states.find((s) => s.name === name);
-  if (!state) throw ticketsError("UNKNOWN_STATE", `queue "${queue.name}" has no state "${name}"`);
+  if (!state)
+    throw ticketsError(
+      "UNKNOWN_STATE",
+      `queue "${queue.name}" has no state "${name}"`,
+    );
   return state;
 }
 
@@ -116,7 +161,8 @@ export function stateOf(queue: Doc<"queues">, name: string): StateDef {
  * @throws `TOO_LONG` when `value` is longer than `max`.
  */
 export function assertLength(label: string, value: string, max: number): void {
-  if (value.length > max) throw ticketsError("TOO_LONG", `${label} is over ${max} characters`);
+  if (value.length > max)
+    throw ticketsError("TOO_LONG", `${label} is over ${max} characters`);
 }
 
 /**
@@ -133,68 +179,115 @@ export function assertLength(label: string, value: string, max: number): void {
  * @throws `TOO_LONG` when a string value is over `maxStringChars`.
  */
 export function checkFields(
-  defs: readonly FieldDef[],
+  defs: readonly FieldDefinition[],
   values: ScalarRecord,
-  limits: Limits,
-  options: { requireAll: boolean; label: string },
+  {
+    limits,
+    options,
+  }: { limits: Limits; options: { label: string; requireAll: boolean } },
 ): void {
   const keys = Object.keys(values);
   if (keys.length > limits.maxFields) {
-    throw ticketsError("TOO_MANY_FIELDS", `${options.label} has more than ${limits.maxFields} keys`);
+    throw ticketsError(
+      "TOO_MANY_FIELDS",
+      `${options.label} has more than ${limits.maxFields} keys`,
+    );
   }
   for (const key of keys) {
-    const def = defs.find((d) => d.key === key);
-    if (!def) throw ticketsError("UNKNOWN_FIELD", `${options.label}.${key} is not declared by the queue`);
-    const value = values[key];
-    if (value === null) {
-      if (def.required) throw ticketsError("MISSING_FIELD", `${options.label}.${key} is required`);
-      continue;
-    }
-    const ok =
-      def.type === "enum"
-        ? typeof value === "string" && (def.options ?? []).includes(value)
-        : typeof value === def.type;
-    if (!ok) {
-      const expected = def.type === "enum" ? `one of ${(def.options ?? []).join(", ")}` : def.type;
-      throw ticketsError("INVALID_FIELD", `${options.label}.${key} must be ${expected}`);
-    }
-    if (typeof value === "number" && !Number.isFinite(value)) {
-      throw ticketsError("INVALID_FIELD", `${options.label}.${key} must be a finite number`);
-    }
-    if (typeof value === "string") assertLength(`${options.label}.${key}`, value, limits.maxStringChars);
+    const definition = defs.find((d) => d.key === key);
+    if (!definition)
+      throw ticketsError(
+        "UNKNOWN_FIELD",
+        `${options.label}.${key} is not declared by the queue`,
+      );
+    checkValue(definition, values, { label: options.label, limits });
   }
-  if (options.requireAll) {
-    for (const def of defs) {
-      if (def.required && (values[def.key] === undefined || values[def.key] === null)) {
-        throw ticketsError("MISSING_FIELD", `${options.label}.${def.key} is required`);
-      }
+  if (options.requireAll) assertRequired(defs, values, options.label);
+}
+
+/** Check the value `values` holds for one field definition; `label` names the record in errors. */
+function checkValue(
+  definition: FieldDefinition,
+  values: ScalarRecord,
+  { label, limits }: { label: string; limits: Limits },
+): void {
+  const path = `${label}.${definition.key}`;
+  const value = values[definition.key];
+  if (value === null) {
+    if (definition.required)
+      throw ticketsError("MISSING_FIELD", `${path} is required`);
+    return;
+  }
+  const ok =
+    definition.type === "enum"
+      ? typeof value === "string" && (definition.options ?? []).includes(value)
+      : typeof value === definition.type;
+  if (!ok) {
+    const expected =
+      definition.type === "enum"
+        ? `one of ${(definition.options ?? []).join(", ")}`
+        : definition.type;
+    throw ticketsError("INVALID_FIELD", `${path} must be ${expected}`);
+  }
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw ticketsError("INVALID_FIELD", `${path} must be a finite number`);
+  }
+  if (typeof value === "string")
+    assertLength(path, value, limits.maxStringChars);
+}
+
+/** Refuse a record that leaves a required field absent or null. */
+function assertRequired(
+  defs: readonly FieldDefinition[],
+  values: ScalarRecord,
+  label: string,
+): void {
+  for (const definition of defs) {
+    if (
+      definition.required &&
+      (values[definition.key] === undefined || values[definition.key] === null)
+    ) {
+      throw ticketsError(
+        "MISSING_FIELD",
+        `${label}.${definition.key} is required`,
+      );
     }
   }
 }
 
 /**
- * Drop null values: null clears a field, it is never stored.
+ * Drop null values: null clears a field and is never stored.
  *
  * @param values - A scalar record.
  * @returns A copy without the null entries.
  */
 export function withoutNulls(values: ScalarRecord): ScalarRecord {
-  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null));
+  return Object.fromEntries(
+    Object.entries(values).filter(([, value]) => value !== null),
+  );
 }
 
-function checkFieldDefs(queue: string, label: string, defs: readonly FieldDef[]): void {
+function checkFieldDefs(
+  queue: string,
+  label: string,
+  defs: readonly FieldDefinition[],
+): void {
   const seen = new Set<string>();
-  for (const def of defs) {
-    if (!isStorableKey(def.key) || seen.has(def.key)) {
+  for (const definition of defs) {
+    if (!isStorableKey(definition.key) || seen.has(definition.key)) {
       throw ticketsError(
         "INVALID_QUEUE",
-        `queue "${queue}": ${label} key "${def.key}" is repeated, or is not printable ASCII, or starts with "$" or "_"`,
+        `queue "${queue}": ${label} key "${definition.key}" is repeated, or is not printable ASCII, or starts with "$" or "_"`,
       );
     }
-    seen.add(def.key);
-    const hasOptions = def.options !== undefined && def.options.length > 0;
-    if ((def.type === "enum") !== hasOptions) {
-      throw ticketsError("INVALID_QUEUE", `queue "${queue}": ${label} "${def.key}" options only fit an enum, and an enum needs them`);
+    seen.add(definition.key);
+    const hasOptions =
+      definition.options !== undefined && definition.options.length > 0;
+    if ((definition.type === "enum") !== hasOptions) {
+      throw ticketsError(
+        "INVALID_QUEUE",
+        `queue "${queue}": ${label} "${definition.key}" options only fit an enum, and an enum needs them`,
+      );
     }
   }
 }
@@ -204,48 +297,107 @@ function isNonNegative(value: number): boolean {
 }
 
 /**
- * Validate a queue definition before `sync` writes it.
+ * Check a queue definition before `sync` writes it.
  *
- * @param def - The definition the client sent.
+ * @param definition - The definition the client sent.
  * @param knownQueues - Every queue name that exists after this sync.
  * @throws `INVALID_QUEUE` when the name is unsupported, a state is empty or repeated, `on` is set on a state that is not waiting,
  * a required category has no state, a field key is repeated or not storable, an enum has no options (or a non-enum has some),
  * a policy number is negative or not finite (counts must be integers), `leaseMs` is 0, or `escalateTo` is the queue itself or an unknown queue.
  */
-export function validateQueueDef(def: QueueDef, knownQueues: ReadonlySet<string>): void {
-  if (!NAME_PATTERN.test(def.name)) {
-    throw ticketsError("INVALID_QUEUE", `queue name "${def.name}" is empty or has unsupported characters`);
+export function validateQueueDefinition(
+  definition: QueueDefinition,
+  knownQueues: ReadonlySet<string>,
+): void {
+  if (!NAME_PATTERN.test(definition.name)) {
+    throw ticketsError(
+      "INVALID_QUEUE",
+      `queue name "${definition.name}" is empty or has unsupported characters`,
+    );
   }
+  checkStates(definition);
+  checkFieldDefs(definition.name, "field", definition.fields);
+  checkFieldDefs(definition.name, "result", definition.resultFields);
+  checkPolicy(definition, knownQueues);
+}
+
+/** Refuse empty or repeated state names, `on` outside waiting states, and a missing required category. */
+function checkStates(definition: QueueDefinition): void {
   const names = new Set<string>();
-  for (const state of def.states) {
+  for (const state of definition.states) {
     if (!state.name || names.has(state.name)) {
-      throw ticketsError("INVALID_QUEUE", `queue "${def.name}": state "${state.name}" is empty or repeated`);
+      throw ticketsError(
+        "INVALID_QUEUE",
+        `queue "${definition.name}": state "${state.name}" is empty or repeated`,
+      );
     }
     names.add(state.name);
     if (state.on !== undefined && state.category !== "waiting") {
-      throw ticketsError("INVALID_QUEUE", `queue "${def.name}": only waiting states take "on"`);
+      throw ticketsError(
+        "INVALID_QUEUE",
+        `queue "${definition.name}": only waiting states take "on"`,
+      );
     }
   }
   for (const category of REQUIRED_CATEGORIES) {
-    if (!def.states.some((s) => s.category === category)) {
-      throw ticketsError("INVALID_QUEUE", `queue "${def.name}" needs at least one ${category} state`);
+    if (!definition.states.some((s) => s.category === category)) {
+      throw ticketsError(
+        "INVALID_QUEUE",
+        `queue "${definition.name}" needs at least one ${category} state`,
+      );
     }
   }
-  checkFieldDefs(def.name, "field", def.fields);
-  checkFieldDefs(def.name, "result", def.resultFields);
-  const { policy } = def;
-  const counts = [policy.maxHops, policy.maxReturns, policy.maxMessages, policy.maxOpenPerRequester];
-  const durations = [policy.leaseMs, policy.reopenWindowMs, policy.dueInMs].filter(
-    (value): value is number => typeof value === "number",
-  );
-  if (!counts.every((n) => Number.isInteger(n) && n >= 0) || !durations.every(isNonNegative)) {
-    throw ticketsError("INVALID_QUEUE", `queue "${def.name}": policy numbers must be finite and not negative`);
-  }
+}
+
+/** Refuse policy numbers that are negative, not finite or not whole counts, a zero lease, and a bad `escalateTo`. */
+function checkPolicy(
+  definition: QueueDefinition,
+  knownQueues: ReadonlySet<string>,
+): void {
+  const { name, policy } = definition;
+  checkPolicyNumbers(name, policy);
   if (policy.leaseMs === 0) {
-    throw ticketsError("INVALID_QUEUE", `queue "${def.name}": leaseMs must be positive, or null for no lease`);
+    throw ticketsError(
+      "INVALID_QUEUE",
+      `queue "${name}": leaseMs must be positive, or null for no lease`,
+    );
   }
-  if (policy.escalateTo !== undefined && (policy.escalateTo === def.name || !knownQueues.has(policy.escalateTo))) {
-    throw ticketsError("INVALID_QUEUE", `queue "${def.name}": escalateTo "${policy.escalateTo}" must be another defined queue`);
+  const { escalateTo } = policy;
+  if (
+    escalateTo !== undefined &&
+    (escalateTo === name || !knownQueues.has(escalateTo))
+  ) {
+    throw ticketsError(
+      "INVALID_QUEUE",
+      `queue "${name}": escalateTo "${escalateTo}" must be another defined queue`,
+    );
+  }
+}
+
+/** Refuse policy numbers that are negative, not finite or not whole counts. */
+function checkPolicyNumbers(
+  name: string,
+  policy: QueueDefinition["policy"],
+): void {
+  const counts = [
+    policy.maxHops,
+    policy.maxReturns,
+    policy.maxMessages,
+    policy.maxOpenPerRequester,
+  ];
+  const durations = [
+    policy.leaseMs,
+    policy.reopenWindowMs,
+    policy.dueInMs,
+  ].filter((value): value is number => typeof value === "number");
+  if (
+    !counts.every((n) => Number.isInteger(n) && n >= 0) ||
+    !durations.every(isNonNegative)
+  ) {
+    throw ticketsError(
+      "INVALID_QUEUE",
+      `queue "${name}": policy numbers must be finite and not negative`,
+    );
   }
 }
 
@@ -258,7 +410,10 @@ export function validateQueueDef(def: QueueDef, knownQueues: ReadonlySet<string>
  * @throws `STATE_CATEGORY_CHANGED` when a kept state would change category.
  * @throws `FIELD_CHANGED` when a field or result field would be removed, change type or lose an enum option.
  */
-export function checkAdditive(current: Doc<"queues">, next: QueueDef): string[] {
+export function checkAdditive(
+  current: Doc<"queues">,
+  next: QueueDefinition,
+): string[] {
   for (const state of next.states) {
     const before = current.states.find((s) => s.name === state.name);
     if (before && before.category !== state.category) {
@@ -268,23 +423,37 @@ export function checkAdditive(current: Doc<"queues">, next: QueueDef): string[] 
       );
     }
   }
-  const pairs: [string, readonly FieldDef[], readonly FieldDef[]][] = [
-    ["field", current.fields, next.fields],
-    ["result", current.resultFields, next.resultFields],
-  ];
-  for (const [label, before, after] of pairs) {
-    for (const old of before) {
-      const now = after.find((d) => d.key === old.key);
-      const lostOption = (old.options ?? []).some((o) => !(now?.options ?? []).includes(o));
-      if (!now || now.type !== old.type || lostOption) {
-        throw ticketsError(
-          "FIELD_CHANGED",
-          `queue "${next.name}": ${label} "${old.key}" can only gain enum options; it cannot be removed or change type`,
-        );
-      }
+  checkFieldsKept(next.name, "field", [current.fields, next.fields]);
+  checkFieldsKept(next.name, "result", [
+    current.resultFields,
+    next.resultFields,
+  ]);
+  return current.states
+    .filter((s) => !next.states.some((n) => n.name === s.name))
+    .map((s) => s.name);
+}
+
+/** Refuse a field of `before` that `after` removes, retypes, or strips of an enum option. */
+function checkFieldsKept(
+  queueName: string,
+  label: string,
+  [before, after]: readonly [
+    readonly FieldDefinition[],
+    readonly FieldDefinition[],
+  ],
+): void {
+  for (const old of before) {
+    const now = after.find((d) => d.key === old.key);
+    const lostOption = (old.options ?? []).some(
+      (o) => !(now?.options ?? []).includes(o),
+    );
+    if (now?.type !== old.type || lostOption) {
+      throw ticketsError(
+        "FIELD_CHANGED",
+        `queue "${queueName}": ${label} "${old.key}" can only gain enum options; it cannot be removed or change type`,
+      );
     }
   }
-  return current.states.filter((s) => !next.states.some((n) => n.name === s.name)).map((s) => s.name);
 }
 
 /**
@@ -300,11 +469,17 @@ export function resolveLimits(input: Partial<Limits> | undefined): Limits {
   const ceilings: Record<string, number> = LIMIT_CEILINGS;
   for (const [key, value] of Object.entries(limits)) {
     if (!Number.isInteger(value) || value <= 0) {
-      throw ticketsError("INVALID_ARGUMENT", `limits.${key} must be a positive integer`);
+      throw ticketsError(
+        "INVALID_ARGUMENT",
+        `limits.${key} must be a positive integer`,
+      );
     }
     const ceiling = ceilings[key];
     if (ceiling !== undefined && value > ceiling) {
-      throw ticketsError("INVALID_ARGUMENT", `limits.${key} can be at most ${ceiling}`);
+      throw ticketsError(
+        "INVALID_ARGUMENT",
+        `limits.${key} can be at most ${ceiling}`,
+      );
     }
   }
   return limits;

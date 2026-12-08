@@ -1,39 +1,40 @@
 import { ConvexError } from "convex/values";
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
+
+import type { TicketsErrorCode } from "./shared.js";
 import {
   ACTIVE_CATEGORIES,
   CATEGORIES,
+  categoryValidator,
   DEFAULT_LIMITS,
   DEFAULT_POLICY,
   DEFAULT_PRIORITY,
   DEFAULT_STATES,
   ERROR_CODES,
   FIELD_TYPES,
+  fieldTypeValidator,
+  isTicketsError,
   LINK_RELATIONS,
+  linkRelationValidator,
   MESSAGE_KINDS,
+  messageKindValidator,
   PARTY_KINDS,
+  partyKindValidator,
   PRIORITY_MAX,
   PRIORITY_MIN,
   RESOLUTIONS,
-  SYSTEM_PARTY,
-  TRANSITION_TYPES,
-  VISIBILITIES,
-  WAITING_ON,
-  WAIT_TARGETS,
-  categoryValidator,
-  fieldTypeValidator,
-  isTicketsError,
-  linkRelationValidator,
-  messageKindValidator,
-  partyKindValidator,
   resolutionValidator,
+  SYSTEM_PARTY,
   ticketsError,
+  TRANSITION_TYPES,
   transitionTypeValidator,
+  VISIBILITIES,
   visibilityValidator,
-  waitTargetValidator,
+  WAIT_TARGETS,
+  WAITING_ON,
   waitingOnValidator,
+  waitTargetValidator,
 } from "./shared.js";
-import type { TicketsErrorCode } from "./shared.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -44,46 +45,67 @@ const DAY = 24 * 60 * MINUTE;
 
 describe("the fixed vocabulary", () => {
   test("there are exactly six categories, in lifecycle order, and the first four are active", () => {
-    expect(CATEGORIES).toEqual(["backlog", "unstarted", "started", "waiting", "done", "canceled"]);
-    expect(ACTIVE_CATEGORIES).toEqual(["backlog", "unstarted", "started", "waiting"]);
-    for (const category of ACTIVE_CATEGORIES) expect(CATEGORIES).toContain(category);
-    expect(CATEGORIES.filter((category) => !ACTIVE_CATEGORIES.some((active) => active === category))).toEqual(["done", "canceled"]);
+    expect(CATEGORIES).toEqual([
+      "backlog",
+      "unstarted",
+      "started",
+      "waiting",
+      "done",
+      "canceled",
+    ]);
+    expect(ACTIVE_CATEGORIES).toEqual([
+      "backlog",
+      "unstarted",
+      "started",
+      "waiting",
+    ]);
+    for (const category of ACTIVE_CATEGORIES)
+      expect(CATEGORIES).toContain(category);
+    const active: readonly string[] = ACTIVE_CATEGORIES;
+    expect(CATEGORIES.filter((category) => !active.includes(category))).toEqual(
+      ["done", "canceled"],
+    );
   });
 
   test("the default queue has five states and each category is one of the six", () => {
     expect(DEFAULT_STATES).toHaveLength(5);
-    expect(DEFAULT_STATES.map((state) => [state.name, state.category])).toEqual([
-      ["open", "unstarted"],
-      ["working", "started"],
-      ["waiting", "waiting"],
-      ["resolved", "done"],
-      ["canceled", "canceled"],
-    ]);
-    for (const state of DEFAULT_STATES) expect(CATEGORIES).toContain(state.category);
-    expect(new Set(DEFAULT_STATES.map((state) => state.name)).size).toBe(DEFAULT_STATES.length);
+    expect(DEFAULT_STATES.map((state) => [state.name, state.category])).toEqual(
+      [
+        ["open", "unstarted"],
+        ["working", "started"],
+        ["waiting", "waiting"],
+        ["resolved", "done"],
+        ["canceled", "canceled"],
+      ],
+    );
+    for (const state of DEFAULT_STATES)
+      expect(CATEGORIES).toContain(state.category);
+    expect(new Set(DEFAULT_STATES.map((state) => state.name)).size).toBe(
+      DEFAULT_STATES.length,
+    );
   });
 
   test("the policy defaults are a five-minute lease, a seven-day reopen window and the guardrail counts", () => {
     expect(DEFAULT_POLICY).toEqual({
       leaseMs: 5 * MINUTE,
-      reopenWindowMs: 7 * DAY,
       maxHops: 6,
-      maxReturns: 3,
       maxMessages: 200,
       maxOpenPerRequester: 50,
+      maxReturns: 3,
+      reopenWindowMs: 7 * DAY,
     });
   });
 
   test("the mount limits default to the sizes and rates the design names", () => {
     expect(DEFAULT_LIMITS).toEqual({
-      maxBodyChars: 20_000,
-      maxStringChars: 1_000,
-      maxFields: 50,
-      maxBlockers: 20,
       maxBlocked: 100,
+      maxBlockers: 20,
+      maxBodyChars: 20_000,
+      maxFields: 50,
       maxGraphWalk: 200,
-      opensPerMinute: 30,
+      maxStringChars: 1000,
       messagesPerMinute: 120,
+      opensPerMinute: 30,
     });
   });
 
@@ -96,7 +118,7 @@ describe("the fixed vocabulary", () => {
   });
 
   test("the system party is the one component actor, of kind system", () => {
-    expect(SYSTEM_PARTY).toEqual({ ref: "system:tickets", kind: "system" });
+    expect(SYSTEM_PARTY).toEqual({ kind: "system", ref: "system:tickets" });
     expect(PARTY_KINDS).toEqual(["human", "agent", "system"]);
   });
 
@@ -145,12 +167,22 @@ describe("the fixed vocabulary", () => {
       [waitingOnValidator.members.map((member) => member.value), WAITING_ON],
       [waitTargetValidator.members.map((member) => member.value), WAIT_TARGETS],
       [visibilityValidator.members.map((member) => member.value), VISIBILITIES],
-      [messageKindValidator.members.map((member) => member.value), MESSAGE_KINDS],
-      [linkRelationValidator.members.map((member) => member.value), LINK_RELATIONS],
+      [
+        messageKindValidator.members.map((member) => member.value),
+        MESSAGE_KINDS,
+      ],
+      [
+        linkRelationValidator.members.map((member) => member.value),
+        LINK_RELATIONS,
+      ],
       [fieldTypeValidator.members.map((member) => member.value), FIELD_TYPES],
-      [transitionTypeValidator.members.map((member) => member.value), TRANSITION_TYPES],
+      [
+        transitionTypeValidator.members.map((member) => member.value),
+        TRANSITION_TYPES,
+      ],
     ];
-    for (const [fromValidator, constant] of pairs) expect(fromValidator).toEqual([...constant]);
+    for (const [fromValidator, constant] of pairs)
+      expect(fromValidator).toEqual([...constant]);
   });
 });
 
@@ -177,19 +209,32 @@ describe("ticketsError", () => {
   test("builds a ConvexError whose data is the code and the message", () => {
     const error = ticketsError("NOT_FOUND", "no such ticket");
     expect(error).toBeInstanceOf(ConvexError);
-    expect(error.data).toEqual({ code: "NOT_FOUND", message: "no such ticket" });
+    expect(error.data).toEqual({
+      code: "NOT_FOUND",
+      message: "no such ticket",
+    });
   });
 
   test("carries retryAt when given, including zero", () => {
-    const limited = ticketsError("RATE_LIMITED", "slow down", { retryAt: 1_700_000_000_000 });
-    expect(limited.data).toEqual({ code: "RATE_LIMITED", message: "slow down", retryAt: 1_700_000_000_000 });
+    const limited = ticketsError("RATE_LIMITED", "slow down", {
+      retryAt: 1_700_000_000_000,
+    });
+    expect(limited.data).toEqual({
+      code: "RATE_LIMITED",
+      message: "slow down",
+      retryAt: 1_700_000_000_000,
+    });
     const zero = ticketsError("RATE_LIMITED", "slow down", { retryAt: 0 });
     expect(zero.data.retryAt).toBe(0);
   });
 
   test("has no retryAt key at all when none is given", () => {
-    expect(Object.keys(ticketsError("RATE_LIMITED", "slow down").data).sort()).toEqual(["code", "message"]);
-    expect(Object.keys(ticketsError("RATE_LIMITED", "slow down", {}).data).sort()).toEqual(["code", "message"]);
+    expect(
+      Object.keys(ticketsError("RATE_LIMITED", "slow down").data).sort(),
+    ).toEqual(["code", "message"]);
+    expect(
+      Object.keys(ticketsError("RATE_LIMITED", "slow down", {}).data).sort(),
+    ).toEqual(["code", "message"]);
   });
 
   test("every code round-trips through isTicketsError and matches only itself", () => {
@@ -204,19 +249,33 @@ describe("ticketsError", () => {
 
 describe("isTicketsError", () => {
   test("accepts a coded error with no code to match", () => {
-    expect(isTicketsError(ticketsError("CLAIM_LOST", "the lease ended"))).toBe(true);
+    expect(isTicketsError(ticketsError("CLAIM_LOST", "the lease ended"))).toBe(
+      true,
+    );
   });
 
   test("accepts a coded error when the code matches", () => {
-    expect(isTicketsError(ticketsError("CLAIM_LOST", "the lease ended"), "CLAIM_LOST")).toBe(true);
+    expect(
+      isTicketsError(
+        ticketsError("CLAIM_LOST", "the lease ended"),
+        "CLAIM_LOST",
+      ),
+    ).toBe(true);
   });
 
   test("refuses a coded error when the code is a different one", () => {
-    expect(isTicketsError(ticketsError("CLAIM_LOST", "the lease ended"), "NOT_HOLDER")).toBe(false);
+    expect(
+      isTicketsError(
+        ticketsError("CLAIM_LOST", "the lease ended"),
+        "NOT_HOLDER",
+      ),
+    ).toBe(false);
   });
 
   test("narrows the error so the code and message are typed", () => {
-    const error: unknown = ticketsError("RATE_LIMITED", "slow down", { retryAt: 5 });
+    const error: unknown = ticketsError("RATE_LIMITED", "slow down", {
+      retryAt: 5,
+    });
     if (!isTicketsError(error)) throw new Error("expected a tickets error");
     expectTypeOf(error.data.code).toEqualTypeOf<TicketsErrorCode>();
     expectTypeOf(error.data.message).toEqualTypeOf<string>();
@@ -227,12 +286,16 @@ describe("isTicketsError", () => {
   test("refuses an error that is not a ConvexError, even when it looks like one", () => {
     expect(isTicketsError(new Error("CLAIM_LOST"))).toBe(false);
     expect(isTicketsError(new TypeError("boom"))).toBe(false);
-    expect(isTicketsError({ data: { code: "CLAIM_LOST", message: "m" } })).toBe(false);
+    expect(isTicketsError({ data: { code: "CLAIM_LOST", message: "m" } })).toBe(
+      false,
+    );
     expect(isTicketsError({ code: "CLAIM_LOST" })).toBe(false);
   });
 
   test("refuses values that are not errors at all", () => {
+    // eslint-disable-next-line unicorn/no-useless-undefined -- this case checks an explicit undefined argument
     expect(isTicketsError(undefined)).toBe(false);
+    // eslint-disable-next-line unicorn/no-null -- the test checks that a null input is refused
     expect(isTicketsError(null)).toBe(false);
     expect(isTicketsError("CLAIM_LOST")).toBe(false);
     expect(isTicketsError(404)).toBe(false);
@@ -243,22 +306,40 @@ describe("isTicketsError", () => {
     expect(isTicketsError(new ConvexError("CLAIM_LOST"))).toBe(false);
     expect(isTicketsError(new ConvexError(42))).toBe(false);
     expect(isTicketsError(new ConvexError(true))).toBe(false);
+    // eslint-disable-next-line unicorn/no-null -- the test checks that a null input is refused
     expect(isTicketsError(new ConvexError(null))).toBe(false);
-    expect(isTicketsError(new ConvexError("CLAIM_LOST"), "CLAIM_LOST")).toBe(false);
+    expect(isTicketsError(new ConvexError("CLAIM_LOST"), "CLAIM_LOST")).toBe(
+      false,
+    );
   });
 
   test("refuses a ConvexError whose data has no code", () => {
     expect(isTicketsError(new ConvexError({}))).toBe(false);
-    expect(isTicketsError(new ConvexError({ message: "no code here" }))).toBe(false);
-    expect(isTicketsError(new ConvexError({ message: "no code here" }), "CLAIM_LOST")).toBe(false);
+    expect(isTicketsError(new ConvexError({ message: "no code here" }))).toBe(
+      false,
+    );
+    expect(
+      isTicketsError(
+        new ConvexError({ message: "no code here" }),
+        "CLAIM_LOST",
+      ),
+    ).toBe(false);
   });
 
   test("refuses a ConvexError whose code is not a string", () => {
     expect(isTicketsError(new ConvexError({ code: 42 }))).toBe(false);
+    // eslint-disable-next-line unicorn/no-null -- the test checks that a null input is refused
     expect(isTicketsError(new ConvexError({ code: null }))).toBe(false);
     expect(isTicketsError(new ConvexError({ code: true }))).toBe(false);
-    expect(isTicketsError(new ConvexError({ code: ["CLAIM_LOST"] }), "CLAIM_LOST")).toBe(false);
-    expect(isTicketsError(new ConvexError({ code: { name: "CLAIM_LOST" } }), "CLAIM_LOST")).toBe(false);
+    expect(
+      isTicketsError(new ConvexError({ code: ["CLAIM_LOST"] }), "CLAIM_LOST"),
+    ).toBe(false);
+    expect(
+      isTicketsError(
+        new ConvexError({ code: { name: "CLAIM_LOST" } }),
+        "CLAIM_LOST",
+      ),
+    ).toBe(false);
   });
 
   test("refuses a ConvexError whose data is an array", () => {

@@ -1,15 +1,19 @@
 import type { FunctionReturnType } from "convex/server";
-import { v } from "convex/values";
 import type { ObjectType, PropertyValidators } from "convex/values";
+import { v } from "convex/values";
+
+import type { ComponentApi } from "../component/_generated/component.js";
+import type { Party, Visibility } from "../shared.js";
 import {
   categoryValidator,
+  definedProps,
+  inOrder,
   partyValidator,
   resolutionValidator,
   scalarRecordValidator,
   visibilityValidator,
 } from "../shared.js";
-import type { Party, Visibility } from "../shared.js";
-import type { ComponentApi } from "../component/_generated/component.js";
+
 import type { ListFilter, TicketDetail, Tickets } from "./index.js";
 import type { QueueMap, RunMutationCtx } from "./types.js";
 
@@ -17,18 +21,20 @@ import type { QueueMap, RunMutationCtx } from "./types.js";
  * One tool definition: a name, a description for the model, Convex argument
  * validators and a handler. Adapt it to your agent framework or MCP server.
  */
+// eslint-disable-next-line @typescript-eslint/naming-convention, @typescript-eslint/consistent-type-definitions -- type parameter names ship in the published dist/client/tools.d.ts; this change renames nothing there; published interface (export ./tools); interface vs type alias is public
 export interface TicketTool<A extends PropertyValidators, R> {
-  /** The tool name, as the model calls it. */
-  name: string;
-  /** What the tool does and when to use it, written for the model. */
-  description: string;
   /** Convex validators for the tool's arguments. The bound party is never one of them. */
   args: A;
+  /** What the tool does and when to use it, written for the model. */
+  description: string;
   /** Run the tool as the bound party. Throws the same coded errors as the matching `Tickets` method. */
   handler: (ctx: RunMutationCtx, args: ObjectType<A>) => Promise<R>;
+  /** The tool name, as the model calls it. */
+  name: string;
 }
 
 /** Who the tools act as. The party is bound by the host, never a tool argument. */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- published interface (export ./tools); interface vs type alias is public
 export interface ToolBinding {
   /** The party every tool acts as. */
   party: Party;
@@ -37,77 +43,131 @@ export interface ToolBinding {
 }
 
 /** The names of the eight default tools. */
-export const TOOL_NAMES = ["open", "list", "get", "claim", "reply", "requestInput", "handoff", "resolve"] as const;
+export const TOOL_NAMES = [
+  "open",
+  "list",
+  "get",
+  "claim",
+  "reply",
+  "requestInput",
+  "handoff",
+  "resolve",
+] as const;
 
-function tool<A extends PropertyValidators, R>(definition: TicketTool<A, R>): TicketTool<A, R> {
-  return definition;
+function tool<TArgs extends PropertyValidators, TResult>(
+  about: Pick<TicketTool<TArgs, TResult>, "description" | "name">,
+  args: TArgs,
+  handler: TicketTool<TArgs, TResult>["handler"],
+): TicketTool<TArgs, TResult> {
+  return inOrder(
+    {
+      args,
+      description: about.description,
+      // Defined here so the function keeps the name `handler`, as on main.
+      handler: async (ctx, toolArgs) => await handler(ctx, toolArgs),
+      name: about.name,
+    },
+    ["name", "description", "args", "handler"],
+  );
 }
 
-const openArgs = {
-  queue: v.string(),
-  title: v.string(),
-  fields: v.optional(scalarRecordValidator),
-  body: v.optional(v.string()),
-  to: v.optional(v.string()),
-  priority: v.optional(v.number()),
-  subjectRef: v.optional(v.string()),
-  parentId: v.optional(v.string()),
-  blockedBy: v.optional(v.array(v.string())),
-  idempotencyKey: v.optional(v.string()),
-};
+const openArgs = inOrder(
+  {
+    blockedBy: v.optional(v.array(v.string())),
+    body: v.optional(v.string()),
+    fields: v.optional(scalarRecordValidator),
+    idempotencyKey: v.optional(v.string()),
+    parentId: v.optional(v.string()),
+    priority: v.optional(v.number()),
+    queue: v.string(),
+    subjectRef: v.optional(v.string()),
+    title: v.string(),
+    to: v.optional(v.string()),
+  },
+  [
+    "queue",
+    "title",
+    "fields",
+    "body",
+    "to",
+    "priority",
+    "subjectRef",
+    "parentId",
+    "blockedBy",
+    "idempotencyKey",
+  ],
+);
 
-const listArgs = {
-  by: v.union(
-    v.literal("queue"),
-    v.literal("assignee"),
-    v.literal("requester"),
-    v.literal("subject"),
-    v.literal("parent"),
-    v.literal("search"),
-  ),
-  value: v.string(),
-  queue: v.optional(v.string()),
-  state: v.optional(v.string()),
-  category: v.optional(categoryValidator),
-  cursor: v.optional(v.union(v.string(), v.null())),
-  numItems: v.optional(v.number()),
-};
+const listArgs = inOrder(
+  {
+    by: v.union(
+      v.literal("queue"),
+      v.literal("assignee"),
+      v.literal("requester"),
+      v.literal("subject"),
+      v.literal("parent"),
+      v.literal("search"),
+    ),
+    category: v.optional(categoryValidator),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    numItems: v.optional(v.number()),
+    queue: v.optional(v.string()),
+    state: v.optional(v.string()),
+    value: v.string(),
+  },
+  ["by", "value", "queue", "state", "category", "cursor", "numItems"],
+);
 
 const getArgs = { ticketId: v.string() };
 
-const claimArgs = { ticketId: v.optional(v.string()), queue: v.optional(v.string()) };
+const claimArgs = inOrder(
+  { queue: v.optional(v.string()), ticketId: v.optional(v.string()) },
+  ["ticketId", "queue"],
+);
 
-const replyArgs = {
-  ticketId: v.string(),
-  body: v.string(),
-  visibility: v.optional(visibilityValidator),
-  fields: v.optional(scalarRecordValidator),
-  idempotencyKey: v.optional(v.string()),
-};
+const replyArgs = inOrder(
+  {
+    body: v.string(),
+    fields: v.optional(scalarRecordValidator),
+    idempotencyKey: v.optional(v.string()),
+    ticketId: v.string(),
+    visibility: v.optional(visibilityValidator),
+  },
+  ["ticketId", "body", "visibility", "fields", "idempotencyKey"],
+);
 
-const requestInputArgs = {
-  ticketId: v.string(),
-  claimSeq: v.number(),
-  body: v.string(),
-  fields: v.optional(v.array(v.string())),
-};
+const requestInputArgs = inOrder(
+  {
+    body: v.string(),
+    claimSeq: v.number(),
+    fields: v.optional(v.array(v.string())),
+    ticketId: v.string(),
+  },
+  ["ticketId", "claimSeq", "body", "fields"],
+);
 
-const handoffArgs = {
-  ticketId: v.string(),
-  claimSeq: v.number(),
-  toQueue: v.optional(v.string()),
-  toParty: v.optional(partyValidator),
-  reason: v.optional(v.string()),
-  fields: v.optional(scalarRecordValidator),
-};
+const handoffArgs = inOrder(
+  {
+    claimSeq: v.number(),
+    fields: v.optional(scalarRecordValidator),
+    reason: v.optional(v.string()),
+    ticketId: v.string(),
+    toParty: v.optional(partyValidator),
+    toQueue: v.optional(v.string()),
+  },
+  ["ticketId", "claimSeq", "toQueue", "toParty", "reason", "fields"],
+);
 
-const resolveArgs = {
-  ticketId: v.string(),
-  claimSeq: v.number(),
-  resolution: resolutionValidator,
-  result: v.optional(scalarRecordValidator),
-  body: v.optional(v.string()),
-};
+const resolveArgs = inOrder(
+  {
+    body: v.optional(v.string()),
+    claimSeq: v.number(),
+    resolution: resolutionValidator,
+    result: v.optional(scalarRecordValidator),
+    ticketId: v.string(),
+  },
+  ["ticketId", "claimSeq", "resolution", "result", "body"],
+);
 
 type Mutations = ComponentApi["mutations"];
 type Queries = ComponentApi["queries"];
@@ -115,41 +175,59 @@ type Queries = ComponentApi["queries"];
 /** What the `list` tool returns: a page of tickets. A title search returns one page with `isDone: true`. */
 export type ListToolResult =
   | FunctionReturnType<Queries["list"]>
-  | { page: FunctionReturnType<Queries["search"]>; isDone: boolean; continueCursor: string };
+  | {
+      continueCursor: string;
+      isDone: boolean;
+      page: FunctionReturnType<Queries["search"]>;
+    };
 
 /** The eight default tools, keyed by name. */
+// eslint-disable-next-line @typescript-eslint/consistent-type-definitions -- published interface (export ./tools); interface vs type alias is public
 export interface TicketTools {
-  /** Open a ticket in a queue. */
-  open: TicketTool<typeof openArgs, FunctionReturnType<Mutations["open"]>>;
-  /** List tickets by queue, assignee, requester, subject or parent, or search titles. */
-  list: TicketTool<typeof listArgs, ListToolResult>;
-  /** Read one ticket. */
-  get: TicketTool<typeof getArgs, TicketDetail | null>;
   /** Claim a named ticket or the next one in a queue. */
   claim: TicketTool<typeof claimArgs, FunctionReturnType<Mutations["claim"]>>;
+  /** Read one ticket. */
+  get: TicketTool<typeof getArgs, null | TicketDetail>;
+  /** Pass the ticket to another queue or party. */
+  handoff: TicketTool<
+    typeof handoffArgs,
+    FunctionReturnType<Mutations["handoff"]>
+  >;
+  /** List tickets by queue, assignee, requester, subject or parent, or search titles. */
+  list: TicketTool<typeof listArgs, ListToolResult>;
+  /** Open a ticket in a queue. */
+  open: TicketTool<typeof openArgs, FunctionReturnType<Mutations["open"]>>;
   /** Add a message or an internal note. */
   reply: TicketTool<typeof replyArgs, FunctionReturnType<Mutations["reply"]>>;
   /** Ask the requester for input. */
-  requestInput: TicketTool<typeof requestInputArgs, FunctionReturnType<Mutations["requestInput"]>>;
-  /** Pass the ticket to another queue or party. */
-  handoff: TicketTool<typeof handoffArgs, FunctionReturnType<Mutations["handoff"]>>;
+  requestInput: TicketTool<
+    typeof requestInputArgs,
+    FunctionReturnType<Mutations["requestInput"]>
+  >;
   /** Finish the ticket with a resolution and a result. */
-  resolve: TicketTool<typeof resolveArgs, FunctionReturnType<Mutations["resolve"]>>;
+  resolve: TicketTool<
+    typeof resolveArgs,
+    FunctionReturnType<Mutations["resolve"]>
+  >;
 }
 
-function toFilter(args: ObjectType<typeof listArgs> & { by: Exclude<ObjectType<typeof listArgs>["by"], "search"> }): ListFilter {
-  switch (args.by) {
-    case "queue":
-      return { by: "queue", queue: args.value, state: args.state, category: args.category };
-    case "assignee":
-      return { by: "assignee", assigneeRef: args.value, category: args.category };
-    case "requester":
-      return { by: "requester", requesterRef: args.value, category: args.category };
-    case "subject":
-      return { by: "subject", subjectRef: args.value };
-    case "parent":
-      return { by: "parent", parentId: args.value };
+function toFilter(
+  args: ObjectType<typeof listArgs> & {
+    by: Exclude<ObjectType<typeof listArgs>["by"], "search">;
+  },
+): ListFilter {
+  const { by, category, state, value } = args;
+  if (by === "queue") {
+    return definedProps({ by, category, queue: value, state });
   }
+  if (by === "assignee") {
+    return definedProps({ assigneeRef: value, by, category });
+  }
+  if (by === "requester") {
+    return definedProps({ by, category, requesterRef: value });
+  }
+  if (by === "subject") return { by, subjectRef: value };
+  return { by, parentId: value };
 }
 
 /**
@@ -174,82 +252,205 @@ function toFilter(args: ObjectType<typeof listArgs> & { by: Exclude<ObjectType<t
  * const tools = ticketTools(tickets, { party: { ref: "agent:billing", kind: "agent" } });
  * await tools.claim.handler(ctx, { queue: "billing" });
  */
-export function ticketTools<Q extends QueueMap>(tickets: Tickets<Q>, binding: ToolBinding): TicketTools {
-  const actor = binding.party;
-  const view = binding.view ?? "public";
-  return {
-    open: tool({
-      name: "open",
+// eslint-disable-next-line @typescript-eslint/naming-convention -- type parameter name ships in the published dist/client/tools.d.ts; this change renames nothing there
+export function ticketTools<Q extends QueueMap>(
+  tickets: Tickets<Q>,
+  binding: ToolBinding,
+): TicketTools {
+  const bound: Bound<Q> = {
+    actor: binding.party,
+    tickets,
+    view: binding.view ?? "public",
+  };
+  // Hosts get the tools in the TOOL_NAMES order (Object.keys), as on main.
+  return inOrder(
+    {
+      claim: claimTool(bound),
+      get: getTool(bound),
+      handoff: handoffTool(bound),
+      list: listTool(bound),
+      open: openTool(bound),
+      reply: replyTool(bound),
+      requestInput: requestInputTool(bound),
+      resolve: resolveTool(bound),
+    },
+    TOOL_NAMES,
+  );
+}
+
+/** What every tool handler needs: the client, the bound party and the view it may read. */
+type Bound<TQueues extends QueueMap> = {
+  actor: Party;
+  tickets: Tickets<TQueues>;
+  view: Visibility;
+};
+
+function openTool<TQueues extends QueueMap>({
+  actor,
+  tickets,
+}: Bound<TQueues>): TicketTools["open"] {
+  return tool(
+    {
       description:
         "Open a ticket in a queue with typed fields. Optionally as a child of another ticket (parentId) or blocked by other tickets (blockedBy). Returns the ticket id.",
-      args: openArgs,
-      handler: async (ctx, args) => await ctx.runMutation(tickets.component.mutations.open, { ...args, actor }),
-    }),
-    list: tool({
-      name: "list",
+      name: "open",
+    },
+    openArgs,
+    async (ctx, args) =>
+      await ctx.runMutation(tickets.component.mutations.open, {
+        ...args,
+        actor,
+      }),
+  );
+}
+
+async function listTickets<TQueues extends QueueMap>(
+  { tickets }: Bound<TQueues>,
+  ctx: RunMutationCtx,
+  args: ObjectType<typeof listArgs>,
+): Promise<ListToolResult> {
+  const numItems = Math.min(args.numItems ?? 20, 100);
+  if (args.by === "search") {
+    const page = await ctx.runQuery(
+      tickets.component.queries.search,
+      definedProps({
+        category: args.category,
+        limit: numItems,
+        queue: args.queue,
+        text: args.value,
+      }),
+    );
+    // eslint-disable-next-line perfectionist/sort-objects -- the host gets this page with main's key order (Object.keys, JSON)
+    return { page, isDone: true, continueCursor: "" };
+  }
+  return await tickets.list(ctx, {
+    filter: toFilter({ ...args, by: args.by }),
+    // eslint-disable-next-line unicorn/no-null -- Convex pagination takes a null cursor for the first page
+    paginationOpts: { cursor: args.cursor ?? null, numItems },
+  });
+}
+
+function listTool<TQueues extends QueueMap>(
+  bound: Bound<TQueues>,
+): TicketTools["list"] {
+  return tool(
+    {
       description:
         "List tickets by queue (optionally one state or category), by assignee, by requester, by subject or by parent ticket, or search titles (by: search, value: the text, optional queue and category). Paginated: pass the returned continueCursor as cursor.",
-      args: listArgs,
-      handler: async (ctx, args): Promise<ListToolResult> => {
-        const numItems = Math.min(args.numItems ?? 20, 100);
-        if (args.by === "search") {
-          const page = await ctx.runQuery(tickets.component.queries.search, {
-            text: args.value,
-            queue: args.queue,
-            category: args.category,
-            limit: numItems,
-          });
-          return { page, isDone: true, continueCursor: "" };
-        }
-        return await tickets.list(ctx, {
-          filter: toFilter({ ...args, by: args.by }),
-          paginationOpts: { cursor: args.cursor ?? null, numItems },
-        });
-      },
-    }),
-    get: tool({
-      name: "get",
+      name: "list",
+    },
+    listArgs,
+    async (ctx, args) => await listTickets(bound, ctx, args),
+  );
+}
+
+function getTool<TQueues extends QueueMap>({
+  tickets,
+  view,
+}: Bound<TQueues>): TicketTools["get"] {
+  return tool(
+    {
       description:
         "Read one ticket: state, category, fields, result, links, blockers and recent messages. Note your claimSeq from claim; every write needs it.",
-      args: getArgs,
-      handler: async (ctx, args) => await tickets.get(ctx, { ticketId: args.ticketId, view }),
-    }),
-    claim: tool({
-      name: "claim",
+      name: "get",
+    },
+    getArgs,
+    async (ctx, args) =>
+      await tickets.get(ctx, { ticketId: args.ticketId, view }),
+  );
+}
+
+function claimTool<TQueues extends QueueMap>({
+  actor,
+  tickets,
+}: Bound<TQueues>): TicketTools["claim"] {
+  return tool(
+    {
       description:
         "Take a named ticket, or the next claimable one in a queue. Returns ok with a claimSeq, or a reason: TAKEN, BLOCKED, RESERVED, EMPTY or NOT_CLAIMABLE.",
-      args: claimArgs,
-      handler: async (ctx, args) =>
-        await ctx.runMutation(tickets.component.mutations.claim, { ticketId: args.ticketId, queue: args.queue, actor }),
-    }),
-    reply: tool({
-      name: "reply",
+      name: "claim",
+    },
+    claimArgs,
+    async (ctx, args) =>
+      await ctx.runMutation(
+        tickets.component.mutations.claim,
+        definedProps({ actor, queue: args.queue, ticketId: args.ticketId }),
+      ),
+  );
+}
+
+function replyTool<TQueues extends QueueMap>({
+  actor,
+  tickets,
+}: Bound<TQueues>): TicketTools["reply"] {
+  return tool(
+    {
       description:
         "Add a public message for the requester, or an internal note (visibility: internal) for the parties doing the work. As the requester of a ticket waiting on you, supply the requested fields.",
-      args: replyArgs,
-      handler: async (ctx, args) => await ctx.runMutation(tickets.component.mutations.reply, { ...args, actor }),
-    }),
-    requestInput: tool({
-      name: "requestInput",
+      name: "reply",
+    },
+    replyArgs,
+    async (ctx, args) =>
+      await ctx.runMutation(tickets.component.mutations.reply, {
+        ...args,
+        actor,
+      }),
+  );
+}
+
+function requestInputTool<TQueues extends QueueMap>({
+  actor,
+  tickets,
+}: Bound<TQueues>): TicketTools["requestInput"] {
+  return tool(
+    {
       description:
         "As the holder, ask the requester a question and name the queue fields you need. The ticket waits on the requester until they reply.",
-      args: requestInputArgs,
-      handler: async (ctx, args) =>
-        await ctx.runMutation(tickets.component.mutations.requestInput, { ...args, actor }),
-    }),
-    handoff: tool({
-      name: "handoff",
+      name: "requestInput",
+    },
+    requestInputArgs,
+    async (ctx, args) =>
+      await ctx.runMutation(tickets.component.mutations.requestInput, {
+        ...args,
+        actor,
+      }),
+  );
+}
+
+function handoffTool<TQueues extends QueueMap>({
+  actor,
+  tickets,
+}: Bound<TQueues>): TicketTools["handoff"] {
+  return tool(
+    {
       description:
         "As the holder, pass the ticket to another queue (toQueue) or a named party (toParty), with a reason. Refused with HOP_LIMIT or PING_PONG when it has bounced too often; the ticket then escalates if its queue has an escalation target.",
-      args: handoffArgs,
-      handler: async (ctx, args) => await ctx.runMutation(tickets.component.mutations.handoff, { ...args, actor }),
-    }),
-    resolve: tool({
-      name: "resolve",
+      name: "handoff",
+    },
+    handoffArgs,
+    async (ctx, args) =>
+      await ctx.runMutation(tickets.component.mutations.handoff, {
+        ...args,
+        actor,
+      }),
+  );
+}
+
+function resolveTool<TQueues extends QueueMap>({
+  actor,
+  tickets,
+}: Bound<TQueues>): TicketTools["resolve"] {
+  return tool(
+    {
       description:
         "As the holder, finish the ticket as completed, failed or rejected, with a result that matches the queue. The requester reads the result as data.",
-      args: resolveArgs,
-      handler: async (ctx, args) => await ctx.runMutation(tickets.component.mutations.resolve, { ...args, actor }),
-    }),
-  };
+      name: "resolve",
+    },
+    resolveArgs,
+    async (ctx, args) =>
+      await ctx.runMutation(tickets.component.mutations.resolve, {
+        ...args,
+        actor,
+      }),
+  );
 }

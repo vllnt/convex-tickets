@@ -2,8 +2,11 @@
 import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, test, vi } from "vitest";
+
+// eslint-disable-next-line unicorn/prevent-abbreviations -- toQueueDef is the published name from the package entry
 import { defineQueue, isTicketsError, toQueueDef } from "../client/index.js";
 import type { Party } from "../shared.js";
+
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import schema from "./schema.js";
@@ -14,8 +17,8 @@ import schema from "./schema.js";
  * straight into the component's tables and check the engine tolerates them.
  */
 const modules = import.meta.glob("./**/*.ts");
-const LEAD: Party = { ref: "user:lead", kind: "human" };
-const AGENT: Party = { ref: "agent:a", kind: "agent" };
+const LEAD: Party = { kind: "human", ref: "user:lead" };
+const AGENT: Party = { kind: "agent", ref: "agent:a" };
 
 afterEach(() => {
   vi.useRealTimers();
@@ -26,7 +29,14 @@ async function setup() {
   const t = convexTest(schema, modules);
   rateLimiterTest.register(t);
   await t.mutation(api.mutations.sync, {
-    queues: [toQueueDef("q", defineQueue({ fields: { kind: { type: "enum", options: ["a", "b"] } } }))],
+    queues: [
+      toQueueDef(
+        "q",
+        defineQueue({
+          fields: { kind: { options: ["a", "b"], type: "enum" } },
+        }),
+      ),
+    ],
   });
   return t;
 }
@@ -34,7 +44,11 @@ async function setup() {
 type Setup = Awaited<ReturnType<typeof setup>>;
 
 async function open(t: Setup, title: string): Promise<Id<"tickets">> {
-  return await t.mutation(api.mutations.open, { queue: "q", actor: LEAD, title });
+  return await t.mutation(api.mutations.open, {
+    actor: LEAD,
+    queue: "q",
+    title,
+  });
 }
 
 describe("rows the API never writes", () => {
@@ -43,18 +57,28 @@ describe("rows the API never writes", () => {
     const blocker = await open(t, "blocker");
     const linkId = await t.run(
       async (ctx) =>
-        await ctx.db.insert("links", { ticketId: blocker, relation: "blocks", createdByRef: LEAD.ref, createdAt: Date.now() }),
+        await ctx.db.insert("links", {
+          createdAt: Date.now(),
+          createdByRef: LEAD.ref,
+          relation: "blocks",
+          ticketId: blocker,
+        }),
     );
-    const claim = await t.mutation(api.mutations.claim, { ticketId: blocker, actor: AGENT });
+    const claim = await t.mutation(api.mutations.claim, {
+      actor: AGENT,
+      ticketId: blocker,
+    });
     if (!claim.ok) throw new Error(claim.reason);
     await t.mutation(api.mutations.resolve, {
-      ticketId: blocker,
       actor: AGENT,
       claimSeq: claim.claimSeq,
       resolution: "completed",
+      ticketId: blocker,
     });
     await t.mutation(api.mutations.unlink, { linkId });
-    expect(await t.run(async (ctx) => await ctx.db.get("links", linkId))).toBeNull();
+    expect(
+      await t.run(async (ctx) => await ctx.db.get("links", linkId)),
+    ).toBeNull();
     const detail = await t.query(api.queries.get, { ticketId: blocker });
     expect(detail?.ticket.category).toBe("done");
   });
@@ -62,7 +86,12 @@ describe("rows the API never writes", () => {
   test("a ticket whose blocker row is gone lists no blocker for it", async () => {
     const t = await setup();
     const blocker = await open(t, "blocker");
-    const dependent = await t.mutation(api.mutations.open, { queue: "q", actor: LEAD, title: "dependent", blockedBy: [blocker] });
+    const dependent = await t.mutation(api.mutations.open, {
+      actor: LEAD,
+      blockedBy: [blocker],
+      queue: "q",
+      title: "dependent",
+    });
     await t.run(async (ctx) => {
       await ctx.db.delete("tickets", blocker);
     });
@@ -79,14 +108,20 @@ describe("rows the API never writes", () => {
         .withIndex("by_name", (q) => q.eq("name", "q"))
         .unique();
       if (!row) throw new Error("queue q was not synced");
-      await ctx.db.patch("queues", row._id, { fields: row.fields.map(({ options: _options, ...def }) => def) });
+      await ctx.db.patch("queues", row._id, {
+        fields: row.fields.map(
+          ({ options: _options, ...definition }) => definition,
+        ),
+      });
     });
     const error: unknown = await t
-      .mutation(api.mutations.open, { queue: "q", actor: LEAD, title: "x", fields: { kind: "a" } })
-      .then(
-        () => undefined,
-        (e: unknown) => e,
-      );
+      .mutation(api.mutations.open, {
+        actor: LEAD,
+        fields: { kind: "a" },
+        queue: "q",
+        title: "x",
+      })
+      .catch((error_: unknown) => error_);
     expect(isTicketsError(error, "INVALID_FIELD")).toBe(true);
     expect(String(error)).toContain("one of ");
   });

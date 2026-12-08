@@ -1,20 +1,26 @@
+import type { ObjectType } from "convex/values";
 import { v } from "convex/values";
+
+import type { Category, Limits, Party, ScalarRecord } from "../shared.js";
 import {
   DEFAULT_PRIORITY,
-  PRIORITY_MAX,
-  PRIORITY_MIN,
-  SYSTEM_PARTY,
   linkRelationValidator,
   partyValidator,
+  PRIORITY_MAX,
+  PRIORITY_MIN,
   resolutionValidator,
   scalarRecordValidator,
+  SYSTEM_PARTY,
   ticketsError,
   visibilityValidator,
 } from "../shared.js";
-import type { Category, Party } from "../shared.js";
+import { definedProps } from "../shared.js";
+
 import { internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
+import type { MutationCtx } from "./_generated/server.js";
 import { mutation } from "./_generated/server.js";
+import type { Environment, Queue, Ticket } from "./engine.js";
 import {
   addBlocker,
   addBlockers,
@@ -31,8 +37,9 @@ import {
   isCompleted,
   isEventHandle,
   isHeld,
+  leaseOf,
   loadTicket,
-  makeEnv,
+  makeEnvironment,
   onBlockerEnded,
   onBlockerReopened,
   queueOf,
@@ -47,7 +54,6 @@ import {
   transition,
   waitingLanding,
 } from "./engine.js";
-import type { Env, Queue, Ticket } from "./engine.js";
 import {
   assertLength,
   checkAdditive,
@@ -55,23 +61,39 @@ import {
   landingState,
   resolveLimits,
   stateOf,
-  validateQueueDef,
+  validateQueueDefinition,
   withoutNulls,
 } from "./queues.js";
+import type { QueueDefinition, StateDefinition } from "./validators.js";
 import {
   claimResult,
   handoffResult,
   limitsInputValidator,
   moveResult,
-  queueDefValidator,
+  queueDefinitionValidator,
   replyResult,
 } from "./validators.js";
 
-const ACTIVE: readonly Category[] = ["backlog", "unstarted", "started", "waiting"];
+const ACTIVE: readonly Category[] = [
+  "backlog",
+  "unstarted",
+  "started",
+  "waiting",
+];
 const ENDED: readonly Category[] = ["done", "canceled"];
 
-function moved(t: Ticket): { queue: string; state: string; category: Category; claimSeq: number } {
-  return { queue: t.queue, state: t.state, category: t.category, claimSeq: t.claimSeq };
+function moved(t: Ticket): {
+  category: Category;
+  claimSeq: number;
+  queue: string;
+  state: string;
+} {
+  return {
+    category: t.category,
+    claimSeq: t.claimSeq,
+    queue: t.queue,
+    state: t.state,
+  };
 }
 
 function stableJson(value: unknown): string {
@@ -85,38 +107,277 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function checkReason(env: Env, reason: string | undefined): void {
-  if (reason !== undefined) assertLength("reason", reason, env.limits.maxStringChars);
+function checkReason(
+  environment: Environment,
+  reason: string | undefined,
+): void {
+  if (reason !== undefined)
+    assertLength("reason", reason, environment.limits.maxStringChars);
 }
 
-async function assertOpenRoom(env: Env, requesterRef: string, queue: Queue): Promise<void> {
+async function assertOpenRoom(
+  environment: Environment,
+  requesterRef: string,
+  queue: Queue,
+): Promise<void> {
   const cap = queue.policy.maxOpenPerRequester;
-  if ((await countOpenFor(env, requesterRef, queue.name, cap)) >= cap) {
-    throw ticketsError("TOO_MANY_OPEN", `${requesterRef} already has ${cap} open tickets in "${queue.name}"`);
+  if (
+    (await countOpenFor(environment, requesterRef, {
+      cap,
+      queue: queue.name,
+    })) >= cap
+  ) {
+    throw ticketsError(
+      "TOO_MANY_OPEN",
+      `${requesterRef} already has ${cap} open tickets in "${queue.name}"`,
+    );
   }
 }
 
-async function takeMessageSlot(env: Env, ticket: Ticket, queue: Queue, actor: Party): Promise<void> {
+async function takeMessageSlot(
+  environment: Environment,
+  ticket: Ticket,
+  { actor, queue }: { actor: Party; queue: Queue },
+): Promise<void> {
   if (ticket.messageCount >= queue.policy.maxMessages) {
-    throw ticketsError("MESSAGE_LIMIT", `the ticket already has ${queue.policy.maxMessages} messages`);
+    throw ticketsError(
+      "MESSAGE_LIMIT",
+      `the ticket already has ${queue.policy.maxMessages} messages`,
+    );
   }
-  await rateLimit(env, "message", actor.ref);
+  await rateLimit(environment, "message", actor.ref);
 }
 
 async function recordTrip(
-  env: Env,
+  environment: Environment,
   ticket: Ticket,
-  actor: Party,
-  code: "HOP_LIMIT" | "PING_PONG" | "MESSAGE_LIMIT",
-  text: string,
+  {
+    actor,
+    code,
+    text,
+  }: {
+    actor: Party;
+    code: "HOP_LIMIT" | "MESSAGE_LIMIT" | "PING_PONG";
+    text: string;
+  },
 ): Promise<void> {
   const reason = `${code}: ${text}`;
-  const recent = await recentTransitions(env, ticket._id);
+  const recent = await recentTransitions(environment, ticket._id);
   for (const row of recent) {
     if (row.type !== "guardrail_tripped") break;
     if (row.reason === reason) return;
   }
-  await transition(env, ticket, {}, { type: "guardrail_tripped", actor, reason });
+  await transition(environment, ticket, {
+    meta: { actor, reason, type: "guardrail_tripped" },
+    patch: {},
+  });
+}
+
+type SyncOutcome = "created" | "unchanged" | "updated";
+
+/** Replace the config row, or insert it on the first sync. */
+async function writeConfig(
+  ctx: MutationCtx,
+  row: Omit<Doc<"config">, "_creationTime" | "_id">,
+): Promise<void> {
+  const config = await ctx.db.query("config").first();
+  await (config
+    ? ctx.db.replace("config", config._id, row)
+    : ctx.db.insert("config", row));
+}
+
+/**
+ * Check the sync arguments that do not depend on stored rows.
+ *
+ * @returns The limits merged over the defaults.
+ */
+function checkSyncArgs(args: {
+  limits?: Partial<Limits>;
+  onEventHandle?: string;
+  queues: QueueDefinition[];
+  retentionMs?: number;
+}): Limits {
+  if (args.onEventHandle !== undefined && !isEventHandle(args.onEventHandle)) {
+    throw ticketsError(
+      "INVALID_ARGUMENT",
+      "onEventHandle must come from createFunctionHandle",
+    );
+  }
+  if (
+    args.retentionMs !== undefined &&
+    !(Number.isFinite(args.retentionMs) && args.retentionMs > 0)
+  ) {
+    throw ticketsError(
+      "INVALID_ARGUMENT",
+      "retentionMs must be a positive finite number",
+    );
+  }
+  const limits = resolveLimits(args.limits);
+  const names = args.queues.map((q) => q.name);
+  if (new Set(names).size !== names.length) {
+    throw ticketsError("INVALID_QUEUE", "two queues share a name");
+  }
+  return limits;
+}
+
+/** The stored row of each queue, in the order of `queues`; null for a new queue. */
+async function existingQueues(
+  ctx: MutationCtx,
+  queues: readonly QueueDefinition[],
+): Promise<(Doc<"queues"> | null)[]> {
+  return await Promise.all(
+    queues.map((definition) =>
+      ctx.db
+        .query("queues")
+        .withIndex("by_name", (q) => q.eq("name", definition.name))
+        .unique(),
+    ),
+  );
+}
+
+/** For each queue whose `leaseMs` would switch between a number and null, a started ticket of it, if any. */
+async function startedUnderFlip(
+  ctx: MutationCtx,
+  queues: readonly QueueDefinition[],
+  existing: readonly (Doc<"queues"> | null)[],
+): Promise<(Doc<"tickets"> | null)[]> {
+  return await Promise.all(
+    queues.map((definition, index) => {
+      const current = existing[index];
+      if (
+        !current ||
+        (current.policy.leaseMs === null) ===
+          (definition.policy.leaseMs === null)
+      )
+        return Promise.resolve(null);
+      return ctx.db
+        .query("tickets")
+        .withIndex("by_queue_category", (q) =>
+          q.eq("queue", definition.name).eq("category", "started"),
+        )
+        .first();
+    }),
+  );
+}
+
+/** Every queue name that exists after this sync: the synced ones and the stored ones an `escalateTo` names. */
+async function knownQueueNames(
+  ctx: MutationCtx,
+  queues: readonly QueueDefinition[],
+): Promise<Set<string>> {
+  const names = queues.map((q) => q.name);
+  const outside = [
+    ...new Set(
+      queues
+        .map((q) => q.policy.escalateTo)
+        .filter(
+          (name): name is string => name !== undefined && !names.includes(name),
+        ),
+    ),
+  ];
+  const outsideRows = await Promise.all(
+    outside.map((name) =>
+      ctx.db
+        .query("queues")
+        .withIndex("by_name", (q) => q.eq("name", name))
+        .unique(),
+    ),
+  );
+  return new Set([
+    ...names,
+    ...outside.filter((_, index) => outsideRows[index] !== null),
+  ]);
+}
+
+/** What `syncQueue` needs besides the definition: the stored row, a started ticket that blocks a lease flip, the known queue names and the time. */
+type QueueSync = {
+  current: Doc<"queues"> | null;
+  flipped: Doc<"tickets"> | null;
+  known: ReadonlySet<string>;
+  now: number;
+};
+
+/** Write one queue definition: insert a new queue, or patch a stored one after the additive checks. */
+async function syncQueue(
+  ctx: MutationCtx,
+  definition: QueueDefinition,
+  { current, flipped, known, now }: QueueSync,
+): Promise<SyncOutcome> {
+  validateQueueDefinition(definition, known);
+  if (!current) {
+    await ctx.db.insert("queues", {
+      ...definition,
+      schemaVersion: 1,
+      updatedAt: now,
+    });
+    return "created";
+  }
+  const removed = checkAdditive(current, definition);
+  if (flipped) {
+    throw ticketsError(
+      "INVALID_QUEUE",
+      `queue "${definition.name}": leaseMs cannot switch between a number and null while a ticket is started`,
+    );
+  }
+  await assertStatesUnused(ctx, definition.name, removed);
+  if (sameDefinition(current, definition)) return "unchanged";
+  await ctx.db.patch("queues", current._id, {
+    ...definitionParts(definition),
+    schemaVersion: current.schemaVersion + 1,
+    updatedAt: now,
+  });
+  return "updated";
+}
+
+/** The parts of a queue definition that a sync can change, in the stored key order. */
+function definitionParts(
+  definition: Pick<
+    QueueDefinition,
+    "fields" | "policy" | "resultFields" | "states"
+  >,
+) {
+  return {
+    fields: definition.fields,
+    policy: definition.policy,
+    resultFields: definition.resultFields,
+    states: definition.states,
+  };
+}
+
+/** Refuse dropping a state that still has tickets. */
+async function assertStatesUnused(
+  ctx: MutationCtx,
+  queue: string,
+  removed: readonly string[],
+): Promise<void> {
+  const inUse = await Promise.all(
+    removed.map((state) =>
+      ctx.db
+        .query("tickets")
+        .withIndex("by_queue_state", (q) =>
+          q.eq("queue", queue).eq("state", state),
+        )
+        .first(),
+    ),
+  );
+  const busy = removed.find((_, index) => inUse[index] !== null);
+  if (busy !== undefined) {
+    throw ticketsError(
+      "STATE_IN_USE",
+      `queue "${queue}": state "${busy}" still has tickets`,
+    );
+  }
+}
+
+/** True when the stored queue already has the definition's fields, policy, result fields and states. */
+function sameDefinition(
+  current: Doc<"queues">,
+  definition: QueueDefinition,
+): boolean {
+  return (
+    stableJson(definitionParts(current)) ===
+    stableJson(definitionParts(definition))
+  );
 }
 
 /**
@@ -134,126 +395,212 @@ async function recordTrip(
  */
 export const sync = mutation({
   args: {
-    queues: v.array(queueDefValidator),
-    onEventHandle: v.optional(v.string()),
     limits: v.optional(limitsInputValidator),
+    onEventHandle: v.optional(v.string()),
+    queues: v.array(queueDefinitionValidator),
     retentionMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const limits = checkSyncArgs(args);
+    const existing = await existingQueues(ctx, args.queues);
+    const flipped = await startedUnderFlip(ctx, args.queues, existing);
+    const known = await knownQueueNames(ctx, args.queues);
+    const result: Record<SyncOutcome, string[]> = {
+      created: [],
+      unchanged: [],
+      updated: [],
+    };
+    const now = Date.now();
+    for (const [index, definition] of args.queues.entries()) {
+      const outcome = await syncQueue(ctx, definition, {
+        current: existing[index] ?? null,
+        flipped: flipped[index] ?? null,
+        known,
+        now,
+      });
+      result[outcome].push(definition.name);
+    }
+    await writeConfig(
+      ctx,
+      definedProps({
+        limits,
+        onEventHandle: args.onEventHandle,
+        retentionMs: args.retentionMs,
+      }),
+    );
+    return result;
   },
   returns: v.object({
     created: v.array(v.string()),
-    updated: v.array(v.string()),
     unchanged: v.array(v.string()),
+    updated: v.array(v.string()),
   }),
-  handler: async (ctx, args) => {
-    if (args.onEventHandle !== undefined && !isEventHandle(args.onEventHandle)) {
-      throw ticketsError("INVALID_ARGUMENT", "onEventHandle must come from createFunctionHandle");
-    }
-    if (args.retentionMs !== undefined && !(Number.isFinite(args.retentionMs) && args.retentionMs > 0)) {
-      throw ticketsError("INVALID_ARGUMENT", "retentionMs must be a positive finite number");
-    }
-    const limits = resolveLimits(args.limits);
-    const names = args.queues.map((q) => q.name);
-    if (new Set(names).size !== names.length) {
-      throw ticketsError("INVALID_QUEUE", "two queues share a name");
-    }
-    const existing = await Promise.all(
-      args.queues.map((def) =>
-        ctx.db
-          .query("queues")
-          .withIndex("by_name", (q) => q.eq("name", def.name))
-          .unique(),
-      ),
-    );
-    const startedUnderFlip = await Promise.all(
-      args.queues.map((def, index) => {
-        const current = existing[index];
-        if (!current || (current.policy.leaseMs === null) === (def.policy.leaseMs === null)) return null;
-        return ctx.db
-          .query("tickets")
-          .withIndex("by_queue_category", (q) => q.eq("queue", def.name).eq("category", "started"))
-          .first();
-      }),
-    );
-    const outside = [
-      ...new Set(
-        args.queues
-          .map((q) => q.policy.escalateTo)
-          .filter((name): name is string => name !== undefined && !names.includes(name)),
-      ),
-    ];
-    const outsideRows = await Promise.all(
-      outside.map((name) =>
-        ctx.db
-          .query("queues")
-          .withIndex("by_name", (q) => q.eq("name", name))
-          .unique(),
-      ),
-    );
-    const known = new Set([...names, ...outside.filter((_, i) => outsideRows[i] !== null)]);
-    const created: string[] = [];
-    const updated: string[] = [];
-    const unchanged: string[] = [];
-    const now = Date.now();
-    for (const [index, def] of args.queues.entries()) {
-      validateQueueDef(def, known);
-      const current = existing[index];
-      if (!current) {
-        await ctx.db.insert("queues", { ...def, schemaVersion: 1, updatedAt: now });
-        created.push(def.name);
-        continue;
-      }
-      const removed = checkAdditive(current, def);
-      if (startedUnderFlip[index]) {
-        throw ticketsError(
-          "INVALID_QUEUE",
-          `queue "${def.name}": leaseMs cannot switch between a number and null while a ticket is started`,
-        );
-      }
-      const inUse = await Promise.all(
-        removed.map((state) =>
-          ctx.db
-            .query("tickets")
-            .withIndex("by_queue_state", (q) => q.eq("queue", def.name).eq("state", state))
-            .first(),
-        ),
-      );
-      const busy = removed.find((_, i) => inUse[i] !== null);
-      if (busy !== undefined) {
-        throw ticketsError("STATE_IN_USE", `queue "${def.name}": state "${busy}" still has tickets`);
-      }
-      const before = stableJson({
-        states: current.states,
-        fields: current.fields,
-        resultFields: current.resultFields,
-        policy: current.policy,
-      });
-      const after = stableJson({
-        states: def.states,
-        fields: def.fields,
-        resultFields: def.resultFields,
-        policy: def.policy,
-      });
-      if (before === after) {
-        unchanged.push(def.name);
-        continue;
-      }
-      await ctx.db.patch("queues", current._id, {
-        states: def.states,
-        fields: def.fields,
-        resultFields: def.resultFields,
-        policy: def.policy,
-        schemaVersion: current.schemaVersion + 1,
-        updatedAt: now,
-      });
-      updated.push(def.name);
-    }
-    const config = await ctx.db.query("config").first();
-    const row = { limits, onEventHandle: args.onEventHandle, retentionMs: args.retentionMs };
-    if (config) await ctx.db.replace("config", config._id, row);
-    else await ctx.db.insert("config", row);
-    return { created, updated, unchanged };
-  },
 });
+
+const openArgs = {
+  actor: partyValidator,
+  blockedBy: v.optional(v.array(v.id("tickets"))),
+  body: v.optional(v.string()),
+  fields: v.optional(scalarRecordValidator),
+  idempotencyKey: v.optional(v.string()),
+  parentId: v.optional(v.id("tickets")),
+  priority: v.optional(v.number()),
+  queue: v.string(),
+  subjectRef: v.optional(v.string()),
+  title: v.string(),
+  to: v.optional(v.string()),
+};
+
+type OpenArgs = ObjectType<typeof openArgs>;
+
+/** The ticket this requester already opened with the same idempotency key, if any. */
+async function previousOpen(
+  ctx: MutationCtx,
+  args: OpenArgs,
+): Promise<null | Ticket> {
+  if (args.idempotencyKey === undefined) return null;
+  return await ctx.db
+    .query("tickets")
+    .withIndex("by_requester_key", (q) =>
+      q
+        .eq("requesterRef", args.actor.ref)
+        .eq("idempotencyKey", args.idempotencyKey),
+    )
+    .first();
+}
+
+/** Check the title, body, priority, fields and target state of an open, in that order. */
+function checkOpenInput(
+  environment: Environment,
+  queue: Queue,
+  args: OpenArgs,
+): Omit<OpenRow, "dueAt"> {
+  checkOpenText(environment, args);
+  const priority = checkedPriority(args.priority);
+  const fields = args.fields ?? {};
+  checkFields(queue.fields, fields, {
+    limits: environment.limits,
+    options: { label: "fields", requireAll: true },
+  });
+  return definedProps({ fields, priority, target: openTarget(queue, args.to) });
+}
+
+/** Refuse an empty title, and a title or body over its limit. */
+function checkOpenText(environment: Environment, args: OpenArgs): void {
+  if (!args.title.trim())
+    throw ticketsError("INVALID_ARGUMENT", "title must not be empty");
+  assertLength("title", args.title, environment.limits.maxStringChars);
+  if (args.body !== undefined)
+    assertLength("body", args.body, environment.limits.maxBodyChars);
+}
+
+/** The priority to store: the default when absent, refused unless an integer in range. */
+function checkedPriority(input: number | undefined): number {
+  const priority = input ?? DEFAULT_PRIORITY;
+  if (
+    !Number.isInteger(priority) ||
+    priority < PRIORITY_MIN ||
+    priority > PRIORITY_MAX
+  ) {
+    throw ticketsError(
+      "INVALID_ARGUMENT",
+      `priority must be an integer from ${PRIORITY_MIN} to ${PRIORITY_MAX}`,
+    );
+  }
+  return priority;
+}
+
+/** The state named by `to`, which must be unstarted or backlog; undefined when `to` is absent. */
+function openTarget(
+  queue: Queue,
+  to: string | undefined,
+): StateDefinition | undefined {
+  const target = to === undefined ? undefined : stateOf(queue, to);
+  if (
+    target &&
+    target.category !== "unstarted" &&
+    target.category !== "backlog"
+  ) {
+    throw ticketsError(
+      "INVALID_TARGET",
+      `a ticket opens in an unstarted or backlog state, not "${target.name}"`,
+    );
+  }
+  return target;
+}
+
+/** What an open stores beyond its arguments: the due time, checked fields, priority and target state. */
+type OpenRow = {
+  dueAt?: number;
+  fields: ScalarRecord;
+  priority: number;
+  target?: StateDefinition;
+};
+
+/** Every counter of a new ticket starts at zero. */
+const NEW_COUNTERS = {
+  claimSeq: 0,
+  hopCount: 0,
+  leaseExpiryCount: 0,
+  messageCount: 0,
+  openBlockers: 0,
+  transitionCount: 0,
+};
+
+/** Insert the new ticket row, before its blockers, first message and `opened` transition. */
+async function insertTicket(
+  environment: Environment,
+  queue: Queue,
+  { args, row }: { args: OpenArgs; row: OpenRow },
+): Promise<Id<"tickets">> {
+  return await environment.ctx.db.insert(
+    "tickets",
+    definedProps({
+      ...NEW_COUNTERS,
+      category: row.target?.category ?? "unstarted",
+      createdAt: environment.now,
+      dueAt: row.dueAt,
+      fields: withoutNulls(row.fields),
+      idempotencyKey: args.idempotencyKey,
+      parentId: args.parentId,
+      priority: row.priority,
+      queue: queue.name,
+      requesterKind: args.actor.kind,
+      requesterRef: args.actor.ref,
+      schemaVersion: queue.schemaVersion,
+      state: row.target?.name ?? landingState(queue, "unstarted"),
+      subjectRef: args.subjectRef,
+      title: args.title,
+      updatedAt: environment.now,
+    }),
+  );
+}
+
+/** Link the new ticket's blockers, add its first message and record `opened`. */
+async function settleOpened(
+  environment: Environment,
+  ticketId: Id<"tickets">,
+  args: OpenArgs,
+): Promise<void> {
+  let ticket = await loadTicket(environment, ticketId);
+  const openBlockers = await addBlockers(environment, ticket, {
+    actor: args.actor,
+    blockerIds: args.blockedBy ?? [],
+    options: { isNew: true },
+  });
+  if (args.body !== undefined) {
+    ({ ticket } = await insertMessage(environment, ticket, {
+      author: args.actor,
+      body: args.body,
+      kind: "message",
+      visibility: "public",
+    }));
+  }
+  await transition(environment, ticket, {
+    meta: { actor: args.actor, type: "opened" },
+    patch: { openBlockers },
+  });
+}
 
 /**
  * Open a ticket in a queue. A repeat with the same idempotency key returns the first ticket.
@@ -273,118 +620,131 @@ export const sync = mutation({
  * @throws `TOO_MANY_BLOCKERS`, `TOO_MANY_BLOCKED` when a blocker cap would be passed.
  */
 export const open = mutation({
-  args: {
-    queue: v.string(),
-    actor: partyValidator,
-    title: v.string(),
-    fields: v.optional(scalarRecordValidator),
-    to: v.optional(v.string()),
-    priority: v.optional(v.number()),
-    subjectRef: v.optional(v.string()),
-    parentId: v.optional(v.id("tickets")),
-    blockedBy: v.optional(v.array(v.id("tickets"))),
-    idempotencyKey: v.optional(v.string()),
-    body: v.optional(v.string()),
-  },
-  returns: v.id("tickets"),
+  args: openArgs,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    if (args.idempotencyKey !== undefined) {
-      const previous = await ctx.db
-        .query("tickets")
-        .withIndex("by_requester_key", (q) =>
-          q.eq("requesterRef", args.actor.ref).eq("idempotencyKey", args.idempotencyKey),
-        )
-        .first();
-      if (previous) return previous._id;
-    }
-    const queue = await queueOf(env, args.queue);
-    if (!args.title.trim()) throw ticketsError("INVALID_ARGUMENT", "title must not be empty");
-    assertLength("title", args.title, env.limits.maxStringChars);
-    if (args.body !== undefined) assertLength("body", args.body, env.limits.maxBodyChars);
-    const priority = args.priority ?? DEFAULT_PRIORITY;
-    if (!Number.isInteger(priority) || priority < PRIORITY_MIN || priority > PRIORITY_MAX) {
-      throw ticketsError("INVALID_ARGUMENT", `priority must be an integer from ${PRIORITY_MIN} to ${PRIORITY_MAX}`);
-    }
-    const fields = args.fields ?? {};
-    checkFields(queue.fields, fields, env.limits, { requireAll: true, label: "fields" });
-    const target = args.to === undefined ? undefined : stateOf(queue, args.to);
-    if (target && target.category !== "unstarted" && target.category !== "backlog") {
-      throw ticketsError("INVALID_TARGET", `a ticket opens in an unstarted or backlog state, not "${target.name}"`);
-    }
-    if (args.parentId !== undefined) await loadTicket(env, args.parentId);
-    await rateLimit(env, "open", args.actor.ref);
-    await assertOpenRoom(env, args.actor.ref, queue);
-    const dueAt = queue.policy.dueInMs === undefined ? undefined : env.now + queue.policy.dueInMs;
-    const ticketId = await ctx.db.insert("tickets", {
-      queue: queue.name,
-      state: target?.name ?? landingState(queue, "unstarted"),
-      category: target?.category ?? "unstarted",
-      openBlockers: 0,
-      priority,
-      title: args.title,
-      requesterRef: args.actor.ref,
-      requesterKind: args.actor.kind,
-      claimSeq: 0,
-      subjectRef: args.subjectRef,
-      fields: withoutNulls(fields),
-      schemaVersion: queue.schemaVersion,
-      parentId: args.parentId,
-      dueAt,
-      hopCount: 0,
-      messageCount: 0,
-      leaseExpiryCount: 0,
-      transitionCount: 0,
-      idempotencyKey: args.idempotencyKey,
-      createdAt: env.now,
-      updatedAt: env.now,
+    const environment = await makeEnvironment(ctx);
+    const previous = await previousOpen(ctx, args);
+    if (previous) return previous._id;
+    const queue = await queueOf(environment, args.queue);
+    const input = checkOpenInput(environment, queue, args);
+    if (args.parentId !== undefined)
+      await loadTicket(environment, args.parentId);
+    await rateLimit(environment, "open", args.actor.ref);
+    await assertOpenRoom(environment, args.actor.ref, queue);
+    const dueAt =
+      queue.policy.dueInMs === undefined
+        ? undefined
+        : environment.now + queue.policy.dueInMs;
+    const ticketId = await insertTicket(environment, queue, {
+      args,
+      row: definedProps({ dueAt, ...input }),
     });
-    let ticket = await loadTicket(env, ticketId);
-    const openBlockers = await addBlockers(env, ticket, args.blockedBy ?? [], args.actor, { isNew: true });
-    if (args.body !== undefined) {
-      ticket = (await insertMessage(env, ticket, { author: args.actor, visibility: "public", kind: "message", body: args.body })).ticket;
-    }
-    await transition(env, ticket, { openBlockers }, { type: "opened", actor: args.actor });
+    await settleOpened(environment, ticketId, args);
     if (dueAt !== undefined) {
-      await ctx.scheduler.runAt(dueAt, internal.internal_mutations.dueTimer, { ticketId, dueAt });
+      await ctx.scheduler.runAt(dueAt, internal.internal_mutations.dueTimer, {
+        dueAt,
+        ticketId,
+      });
     }
     return ticketId;
   },
+  returns: v.id("tickets"),
 });
 
-async function claimTicket(env: Env, ticket: Ticket, actor: Party, to: string | undefined) {
-  const queue = await queueOf(env, ticket.queue);
-  const next = await transition(
-    env,
-    ticket,
-    {
-      state: landingState(queue, "started", to),
-      category: "started",
-      assigneeRef: actor.ref,
+async function claimTicket(
+  environment: Environment,
+  ticket: Ticket,
+  { actor, to }: { actor: Party; to?: string },
+) {
+  const queue = await queueOf(environment, ticket.queue);
+  const next = await transition(environment, ticket, {
+    meta: { actor, type: "claimed" },
+    patch: {
       assigneeKind: actor.kind,
+      assigneeRef: actor.ref,
+      category: "started",
       claimSeq: ticket.claimSeq + 1,
+      state: landingState(queue, "started", definedProps({ to })),
     },
-    { type: "claimed", actor },
-  );
-  const leaseExpiresAt = await startLease(env, next);
-  return { ok: true as const, ticketId: next._id, claimSeq: next.claimSeq, state: next.state, leaseExpiresAt };
+  });
+  const leaseExpiresAt = await startLease(environment, next);
+  return definedProps({
+    claimSeq: next.claimSeq,
+    leaseExpiresAt,
+    ok: true as const,
+    state: next.state,
+    ticketId: next._id,
+  });
 }
 
-async function nextClaimable(env: Env, queue: string, actor: Party): Promise<Ticket | null> {
-  const range = (assigneeRef: string | undefined) =>
-    env.ctx.db
+async function nextClaimable(
+  environment: Environment,
+  queue: string,
+  actor: Party,
+): Promise<null | Ticket> {
+  const range = (assigneeRef?: string) =>
+    environment.ctx.db
       .query("tickets")
       .withIndex("by_queue_category", (q) =>
-        q.eq("queue", queue).eq("category", "unstarted").eq("openBlockers", 0).eq("assigneeRef", assigneeRef),
+        q
+          .eq("queue", queue)
+          .eq("category", "unstarted")
+          .eq("openBlockers", 0)
+          .eq("assigneeRef", assigneeRef),
       )
       .first();
-  const [reserved, open] = await Promise.all([range(actor.ref), range(undefined)]);
+  const [reserved, open] = await Promise.all([range(actor.ref), range()]);
   return reserved ?? open;
+}
+
+/** Claim the next claimable ticket of `queue`, or report `EMPTY`. */
+async function claimNext(
+  environment: Environment,
+  queue: string | undefined,
+  claimer: { actor: Party; to?: string },
+) {
+  if (queue === undefined)
+    throw ticketsError("INVALID_ARGUMENT", "claim needs a ticketId or a queue");
+  await queueOf(environment, queue);
+  const next = await nextClaimable(environment, queue, claimer.actor);
+  if (!next) return { ok: false as const, reason: "EMPTY" as const };
+  return await claimTicket(environment, next, claimer);
+}
+
+/** A claim on a held ticket: `TAKEN` for someone else's, the current claim for the actor's own. */
+async function heldClaim(
+  environment: Environment,
+  ticket: Ticket,
+  actor: Party,
+) {
+  const ticketId = ticket._id;
+  if (ticket.assigneeRef !== actor.ref)
+    return { ok: false as const, reason: "TAKEN" as const, ticketId };
+  const lease = await leaseOf(environment, ticketId);
+  return definedProps({
+    claimSeq: ticket.claimSeq,
+    leaseExpiresAt: lease?.expiresAt,
+    ok: true as const,
+    state: ticket.state,
+    ticketId,
+  });
+}
+
+/** Why `actor` cannot claim an unheld ticket, or undefined when the claim may go ahead. */
+function claimRefusal(
+  ticket: Ticket,
+  actor: Party,
+): "BLOCKED" | "NOT_CLAIMABLE" | "RESERVED" | undefined {
+  if (ticket.category !== "unstarted") return "NOT_CLAIMABLE";
+  if (ticket.openBlockers > 0) return "BLOCKED";
+  if (ticket.assigneeRef !== undefined && ticket.assigneeRef !== actor.ref)
+    return "RESERVED";
+  return undefined;
 }
 
 /**
  * Take a ticket, or the next claimable one in a queue. One transaction: of two
- * racing callers exactly one wins. Losing returns a reason instead of throwing.
+ * racing callers only one wins. Losing returns a reason instead of throwing.
  *
  * Args: `actor`, and `ticketId` or `queue`; optional `to`, the started state to land in.
  * Returns `{ ok: true, ticketId, claimSeq, state, leaseExpiresAt? }`, or `{ ok: false, reason }` with `TAKEN`, `BLOCKED`, `RESERVED`, `EMPTY` or `NOT_CLAIMABLE`. A ticket the actor already holds returns `ok: true` with its current `claimSeq`.
@@ -398,38 +758,25 @@ async function nextClaimable(env: Env, queue: string, actor: Party): Promise<Tic
 export const claim = mutation({
   args: {
     actor: partyValidator,
-    ticketId: v.optional(v.id("tickets")),
     queue: v.optional(v.string()),
+    ticketId: v.optional(v.id("tickets")),
     to: v.optional(v.string()),
   },
-  returns: claimResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    if (args.ticketId === undefined) {
-      if (args.queue === undefined) throw ticketsError("INVALID_ARGUMENT", "claim needs a ticketId or a queue");
-      await queueOf(env, args.queue);
-      const next = await nextClaimable(env, args.queue, args.actor);
-      if (!next) return { ok: false as const, reason: "EMPTY" as const };
-      return await claimTicket(env, next, args.actor, args.to);
-    }
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const claimer = definedProps({ actor: args.actor, to: args.to });
+    if (args.ticketId === undefined)
+      return await claimNext(environment, args.queue, claimer);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertQueue(ticket, args.queue);
-    const ticketId = ticket._id;
-    if (isHeld(ticket.category)) {
-      if (ticket.assigneeRef !== args.actor.ref) return { ok: false as const, reason: "TAKEN" as const, ticketId };
-      const lease = await ctx.db
-        .query("leases")
-        .withIndex("by_ticket", (q) => q.eq("ticketId", ticketId))
-        .unique();
-      return { ok: true as const, ticketId, claimSeq: ticket.claimSeq, state: ticket.state, leaseExpiresAt: lease?.expiresAt };
-    }
-    if (ticket.category !== "unstarted") return { ok: false as const, reason: "NOT_CLAIMABLE" as const, ticketId };
-    if (ticket.openBlockers > 0) return { ok: false as const, reason: "BLOCKED" as const, ticketId };
-    if (ticket.assigneeRef !== undefined && ticket.assigneeRef !== args.actor.ref) {
-      return { ok: false as const, reason: "RESERVED" as const, ticketId };
-    }
-    return await claimTicket(env, ticket, args.actor, args.to);
+    if (isHeld(ticket.category))
+      return await heldClaim(environment, ticket, args.actor);
+    const reason = claimRefusal(ticket, args.actor);
+    if (reason !== undefined)
+      return { ok: false as const, reason, ticketId: ticket._id };
+    return await claimTicket(environment, ticket, claimer);
   },
+  returns: claimResult,
 });
 
 /**
@@ -445,15 +792,24 @@ export const claim = mutation({
  * @throws `NOT_HOLDER` when `actor` does not hold the ticket.
  */
 export const renew = mutation({
-  args: { ticketId: v.id("tickets"), actor: partyValidator, claimSeq: v.number() },
-  returns: v.object({ expiresAt: v.union(v.number(), v.null()) }),
-  handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
-    assertNotSealed(ticket);
-    await assertHolder(env, ticket, args.actor, args.claimSeq, ["started"], "renew");
-    return { expiresAt: await renewLease(env, ticket) };
+  args: {
+    actor: partyValidator,
+    claimSeq: v.number(),
+    ticketId: v.id("tickets"),
   },
+  handler: async (ctx, args) => {
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
+    assertNotSealed(ticket);
+    await assertHolder(environment, ticket, {
+      actor: args.actor,
+      allowed: ["started"],
+      claimSeq: args.claimSeq,
+      verb: "renew",
+    });
+    return { expiresAt: await renewLease(environment, ticket) };
+  },
+  returns: v.object({ expiresAt: v.union(v.number(), v.null()) }),
 });
 
 /**
@@ -473,36 +829,42 @@ export const renew = mutation({
  */
 export const release = mutation({
   args: {
-    ticketId: v.id("tickets"),
     actor: partyValidator,
     claimSeq: v.optional(v.number()),
-    trusted: v.optional(v.boolean()),
-    to: v.optional(v.string()),
     reason: v.optional(v.string()),
+    ticketId: v.id("tickets"),
+    to: v.optional(v.string()),
+    trusted: v.optional(v.boolean()),
   },
-  returns: moveResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
-    await assertHolderOrTrusted(env, ticket, args, ["started"], "release");
-    checkReason(env, args.reason);
-    const queue = await queueOf(env, ticket.queue);
-    await stopLease(env, ticket._id);
-    const next = await transition(
-      env,
-      ticket,
-      {
-        state: landingState(queue, "unstarted", args.to),
-        category: "unstarted",
-        assigneeRef: undefined,
+    await assertHolderOrTrusted(environment, ticket, {
+      allowed: ["started"],
+      args,
+      verb: "release",
+    });
+    checkReason(environment, args.reason);
+    const queue = await queueOf(environment, ticket.queue);
+    await stopLease(environment, ticket._id);
+    const next = await transition(environment, ticket, {
+      meta: definedProps({
+        actor: args.actor,
+        reason: args.reason,
+        type: "released",
+      }),
+      patch: {
         assigneeKind: undefined,
+        assigneeRef: undefined,
+        category: "unstarted",
         claimSeq: ticket.claimSeq + 1,
+        state: landingState(queue, "unstarted", definedProps({ to: args.to })),
       },
-      { type: "released", actor: args.actor, reason: args.reason },
-    );
+    });
     return moved(next);
   },
+  returns: moveResult,
 });
 
 /**
@@ -520,32 +882,41 @@ export const release = mutation({
  */
 export const assign = mutation({
   args: {
-    ticketId: v.id("tickets"),
     actor: partyValidator,
     assignee: v.union(partyValidator, v.null()),
     reason: v.optional(v.string()),
+    ticketId: v.id("tickets"),
   },
-  returns: moveResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
     assertCategory(ticket, ACTIVE, "assign");
-    checkReason(env, args.reason);
+    checkReason(environment, args.reason);
     if (args.assignee === null && isHeld(ticket.category)) {
-      throw ticketsError("HOLDER_REQUIRED", "a started or waiting ticket must keep a holder; release it instead");
+      throw ticketsError(
+        "HOLDER_REQUIRED",
+        "a started or waiting ticket must keep a holder; release it instead",
+      );
     }
     const assigneeRef = args.assignee?.ref;
     if (assigneeRef === ticket.assigneeRef) return moved(ticket);
-    const next = await transition(
-      env,
-      ticket,
-      { assigneeRef, assigneeKind: args.assignee?.kind, claimSeq: ticket.claimSeq + 1 },
-      { type: "assigned", actor: args.actor, reason: args.reason },
-    );
-    if (next.category === "started") await startLease(env, next);
+    const next = await transition(environment, ticket, {
+      meta: definedProps({
+        actor: args.actor,
+        reason: args.reason,
+        type: "assigned",
+      }),
+      patch: {
+        assigneeKind: args.assignee?.kind,
+        assigneeRef,
+        claimSeq: ticket.claimSeq + 1,
+      },
+    });
+    if (next.category === "started") await startLease(environment, next);
     return moved(next);
   },
+  returns: moveResult,
 });
 
 /**
@@ -553,7 +924,7 @@ export const assign = mutation({
  * A held ticket needs its holder (or a trusted host call).
  *
  * Args: `ticketId`, `actor` and `to`; optional `queue`, `claimSeq` and `trusted`.
- * Returns where the ticket is now. Moving to the state it is already in changes nothing.
+ * Returns where the ticket is now. A move to the current state changes nothing.
  *
  * @throws `NOT_FOUND` when the ticket does not exist.
  * @throws `WRONG_QUEUE` when `queue` is given and the ticket is in another queue.
@@ -566,39 +937,125 @@ export const assign = mutation({
  */
 export const move = mutation({
   args: {
-    ticketId: v.id("tickets"),
     actor: partyValidator,
-    to: v.string(),
-    queue: v.optional(v.string()),
     claimSeq: v.optional(v.number()),
+    queue: v.optional(v.string()),
+    ticketId: v.id("tickets"),
+    to: v.string(),
     trusted: v.optional(v.boolean()),
   },
-  returns: moveResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertQueue(ticket, args.queue);
     assertNotSealed(ticket);
-    const queue = await queueOf(env, ticket.queue);
-    const target = stateOf(queue, args.to);
+    const queue = await queueOf(environment, ticket.queue);
+    const target = moveTarget(queue, ticket, args.to);
     const from = ticket.category;
-    const acrossIntake =
-      (from === "backlog" && target.category === "unstarted") || (from === "unstarted" && target.category === "backlog");
-    if (target.category !== from && !acrossIntake) {
-      throw ticketsError("INVALID_MOVE", `move stays inside one category; "${args.to}" is ${target.category}, the ticket is ${from}`);
-    }
-    if (from === "waiting") landingState(queue, "waiting", args.to, ticket.waitingOn);
-    if (isHeld(from)) await assertHolderOrTrusted(env, ticket, args, [from], "move");
+    if (isHeld(from))
+      await assertHolderOrTrusted(environment, ticket, {
+        allowed: [from],
+        args,
+        verb: "move",
+      });
     if (target.name === ticket.state) return moved(ticket);
-    const next = await transition(
-      env,
-      ticket,
-      { state: target.name, category: target.category },
-      { type: "moved", actor: args.actor },
-    );
+    const next = await transition(environment, ticket, {
+      meta: { actor: args.actor, type: "moved" },
+      patch: { category: target.category, state: target.name },
+    });
     return moved(next);
   },
+  returns: moveResult,
 });
+
+/** The state `to` names, refused when the move would leave the ticket's category (backlog and unstarted may swap) or its wait. */
+function moveTarget(queue: Queue, ticket: Ticket, to: string): StateDefinition {
+  const target = stateOf(queue, to);
+  const from = ticket.category;
+  const acrossIntake =
+    (from === "backlog" && target.category === "unstarted") ||
+    (from === "unstarted" && target.category === "backlog");
+  if (target.category !== from && !acrossIntake) {
+    throw ticketsError(
+      "INVALID_MOVE",
+      `move stays inside one category; "${to}" is ${target.category}, the ticket is ${from}`,
+    );
+  }
+  if (from === "waiting")
+    landingState(
+      queue,
+      "waiting",
+      definedProps({ to, waitingOn: ticket.waitingOn }),
+    );
+  return target;
+}
+
+const requestInputArgs = {
+  actor: partyValidator,
+  body: v.string(),
+  claimSeq: v.number(),
+  fields: v.optional(v.array(v.string())),
+  queue: v.optional(v.string()),
+  ticketId: v.id("tickets"),
+  to: v.optional(v.string()),
+};
+
+type RequestInputArgs = ObjectType<typeof requestInputArgs>;
+
+/** Check an input request: the holder, the body length, the requested field names, then the message slot. */
+async function checkInputRequest(
+  environment: Environment,
+  ticket: Ticket,
+  args: RequestInputArgs,
+): Promise<void> {
+  await assertHolder(environment, ticket, {
+    actor: args.actor,
+    allowed: ["started"],
+    claimSeq: args.claimSeq,
+    verb: "requestInput",
+  });
+  assertLength("body", args.body, environment.limits.maxBodyChars);
+  const queue = await queueOf(environment, ticket.queue);
+  for (const key of args.fields ?? []) {
+    if (!queue.fields.some((f) => f.key === key)) {
+      throw ticketsError(
+        "UNKNOWN_FIELD",
+        `fields.${key} is not declared by the queue`,
+      );
+    }
+  }
+  await takeMessageSlot(environment, ticket, { actor: args.actor, queue });
+}
+
+/** Post the input request, stop the lease and move the ticket to wait on the requester. */
+async function parkForInput(
+  environment: Environment,
+  ticket: Ticket,
+  args: RequestInputArgs,
+): Promise<{ messageId: Id<"messages">; next: Ticket }> {
+  const state = await waitingLanding(
+    environment,
+    ticket,
+    definedProps({ to: args.to, waitingOn: "requester" as const }),
+  );
+  const written = await insertMessage(
+    environment,
+    ticket,
+    definedProps({
+      author: args.actor,
+      body: args.body,
+      kind: "input_request",
+      requestedFields: args.fields,
+      visibility: "public",
+    }),
+  );
+  await stopLease(environment, ticket._id);
+  const next = await transition(environment, written.ticket, {
+    meta: { actor: args.actor, type: "input_requested" },
+    patch: { category: "waiting", state, waitingOn: "requester" },
+  });
+  return { messageId: written.messageId, next };
+}
 
 /**
  * The holder asks the requester for input. The ticket waits on the requester and the lease stops.
@@ -620,54 +1077,149 @@ export const move = mutation({
  * @throws `NO_LANDING_STATE` when the queue has no waiting state for the requester.
  */
 export const requestInput = mutation({
-  args: {
-    ticketId: v.id("tickets"),
-    actor: partyValidator,
-    claimSeq: v.number(),
-    body: v.string(),
-    fields: v.optional(v.array(v.string())),
-    to: v.optional(v.string()),
-    queue: v.optional(v.string()),
+  args: requestInputArgs,
+  handler: async (ctx, args) => {
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
+    assertQueue(ticket, args.queue);
+    assertNotSealed(ticket);
+    await checkInputRequest(environment, ticket, args);
+    const { messageId, next } = await parkForInput(environment, ticket, args);
+    return {
+      category: "waiting" as const,
+      claimSeq: next.claimSeq,
+      messageId,
+      queue: next.queue,
+      state: next.state,
+    };
   },
   returns: v.object({
-    queue: v.string(),
-    state: v.string(),
     category: v.literal("waiting"),
     claimSeq: v.number(),
     messageId: v.id("messages"),
+    queue: v.string(),
+    state: v.string(),
   }),
-  handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
-    assertQueue(ticket, args.queue);
-    assertNotSealed(ticket);
-    await assertHolder(env, ticket, args.actor, args.claimSeq, ["started"], "requestInput");
-    assertLength("body", args.body, env.limits.maxBodyChars);
-    const queue = await queueOf(env, ticket.queue);
-    for (const key of args.fields ?? []) {
-      if (!queue.fields.some((f) => f.key === key)) {
-        throw ticketsError("UNKNOWN_FIELD", `fields.${key} is not declared by the queue`);
-      }
-    }
-    await takeMessageSlot(env, ticket, queue, args.actor);
-    const state = await waitingLanding(env, ticket, "requester", args.to);
-    const written = await insertMessage(env, ticket, {
-      author: args.actor,
-      visibility: "public",
-      kind: "input_request",
-      body: args.body,
-      requestedFields: args.fields,
-    });
-    await stopLease(env, ticket._id);
-    const next = await transition(
-      env,
-      written.ticket,
-      { state, category: "waiting", waitingOn: "requester" },
-      { type: "input_requested", actor: args.actor },
-    );
-    return { queue: next.queue, state: next.state, category: "waiting" as const, claimSeq: next.claimSeq, messageId: written.messageId };
-  },
 });
+
+const replyArgs = {
+  actor: partyValidator,
+  body: v.string(),
+  fields: v.optional(scalarRecordValidator),
+  idempotencyKey: v.optional(v.string()),
+  queue: v.optional(v.string()),
+  ticketId: v.id("tickets"),
+  visibility: v.optional(visibilityValidator),
+};
+
+type ReplyArgs = ObjectType<typeof replyArgs>;
+
+/** The result for a reply whose idempotency key this ticket has seen, or null. */
+async function duplicateReply(
+  ctx: MutationCtx,
+  ticketId: Id<"tickets">,
+  idempotencyKey: string | undefined,
+) {
+  if (idempotencyKey === undefined) return null;
+  const previous = await ctx.db
+    .query("messages")
+    .withIndex("by_ticket_key", (q) =>
+      q.eq("ticketId", ticketId).eq("idempotencyKey", idempotencyKey),
+    )
+    .first();
+  if (!previous) return null;
+  return {
+    duplicate: true,
+    messageId: previous._id,
+    ok: true as const,
+    resumed: false,
+  };
+}
+
+/** Refuse reply fields unless the requester answers an input request, then check them against the queue. */
+function checkReplyFields(
+  environment: Environment,
+  queue: Queue,
+  { answers, fields }: { answers: boolean; fields: ScalarRecord },
+): void {
+  if (Object.keys(fields).length === 0) return;
+  if (!answers) {
+    throw ticketsError(
+      "FIELDS_NOT_ACCEPTED",
+      "only the requester answering an input request may supply fields",
+    );
+  }
+  checkFields(queue.fields, fields, {
+    limits: environment.limits,
+    options: { label: "fields", requireAll: false },
+  });
+}
+
+/** A full thread: escalate an active ticket once, or record a `guardrail_tripped`, and report `MESSAGE_LIMIT`. */
+async function refuseFullThread(
+  environment: Environment,
+  ticket: Ticket,
+  { actor, queue }: { actor: Party; queue: Queue },
+) {
+  const canEscalate =
+    ACTIVE.includes(ticket.category) && ticket.escalatedAt === undefined;
+  const escalated = canEscalate
+    ? (await escalateTicket(environment, ticket, {
+        actor: SYSTEM_PARTY,
+        reason: `message limit of ${queue.policy.maxMessages} reached`,
+      })) !== null
+    : false;
+  if (!escalated) {
+    await recordTrip(environment, ticket, {
+      actor,
+      code: "MESSAGE_LIMIT",
+      text: `the ticket already has ${queue.policy.maxMessages} messages`,
+    });
+  }
+  return { escalated, ok: false as const, reason: "MESSAGE_LIMIT" as const };
+}
+
+/** The message row a reply adds; `data` only when it carries fields. */
+function replyMessage(args: ReplyArgs, fields: ScalarRecord) {
+  return definedProps({
+    author: args.actor,
+    body: args.body,
+    data: Object.keys(fields).length > 0 ? fields : undefined,
+    idempotencyKey: args.idempotencyKey,
+    kind: "message" as const,
+    visibility: args.visibility ?? "public",
+  });
+}
+
+/** Add the reply, and resume the ticket with the merged fields when it answers an input request. */
+async function postReply(
+  environment: Environment,
+  ticket: Ticket,
+  {
+    answers,
+    args,
+    fields,
+  }: { answers: boolean; args: ReplyArgs; fields: ScalarRecord },
+) {
+  const written = await insertMessage(
+    environment,
+    ticket,
+    replyMessage(args, fields),
+  );
+  if (answers) {
+    await resumeTicket(environment, written.ticket, {
+      actor: args.actor,
+      patch: { fields: withoutNulls({ ...ticket.fields, ...fields }) },
+      type: "input_provided",
+    });
+  }
+  return {
+    duplicate: false,
+    messageId: written.messageId,
+    ok: true as const,
+    resumed: answers,
+  };
+}
 
 /**
  * Add a message to the thread. A requester reply to an input request supplies
@@ -685,68 +1237,81 @@ export const requestInput = mutation({
  * @throws `RATE_LIMITED` when `actor` is over the messages-per-minute limit; the error data carries `retryAt`.
  */
 export const reply = mutation({
-  args: {
-    ticketId: v.id("tickets"),
-    actor: partyValidator,
-    body: v.string(),
-    visibility: v.optional(visibilityValidator),
-    fields: v.optional(scalarRecordValidator),
-    idempotencyKey: v.optional(v.string()),
-    queue: v.optional(v.string()),
-  },
-  returns: replyResult,
+  args: replyArgs,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertQueue(ticket, args.queue);
     assertNotSealed(ticket);
-    assertLength("body", args.body, env.limits.maxBodyChars);
-    if (args.idempotencyKey !== undefined) {
-      const previous = await ctx.db
-        .query("messages")
-        .withIndex("by_ticket_key", (q) => q.eq("ticketId", ticket._id).eq("idempotencyKey", args.idempotencyKey))
-        .first();
-      if (previous) return { ok: true as const, messageId: previous._id, resumed: false, duplicate: true };
-    }
+    assertLength("body", args.body, environment.limits.maxBodyChars);
+    const duplicate = await duplicateReply(
+      ctx,
+      ticket._id,
+      args.idempotencyKey,
+    );
+    if (duplicate) return duplicate;
     const answers =
-      ticket.category === "waiting" && ticket.waitingOn === "requester" && ticket.requesterRef === args.actor.ref;
-    const queue = await queueOf(env, ticket.queue);
+      ticket.category === "waiting" &&
+      ticket.waitingOn === "requester" &&
+      ticket.requesterRef === args.actor.ref;
+    const queue = await queueOf(environment, ticket.queue);
     const fields = args.fields ?? {};
-    if (Object.keys(fields).length > 0) {
-      if (!answers) {
-        throw ticketsError("FIELDS_NOT_ACCEPTED", "only the requester answering an input request may supply fields");
-      }
-      checkFields(queue.fields, fields, env.limits, { requireAll: false, label: "fields" });
-    }
-    if (ticket.messageCount >= queue.policy.maxMessages) {
-      const canEscalate = ACTIVE.includes(ticket.category) && ticket.escalatedAt === undefined;
-      const escalated = canEscalate
-        ? (await escalateTicket(env, ticket, SYSTEM_PARTY, `message limit of ${queue.policy.maxMessages} reached`)) !== null
-        : false;
-      if (!escalated) {
-        await recordTrip(env, ticket, args.actor, "MESSAGE_LIMIT", `the ticket already has ${queue.policy.maxMessages} messages`);
-      }
-      return { ok: false as const, reason: "MESSAGE_LIMIT" as const, escalated };
-    }
-    await rateLimit(env, "message", args.actor.ref);
-    const written = await insertMessage(env, ticket, {
-      author: args.actor,
-      visibility: args.visibility ?? "public",
-      kind: "message",
-      body: args.body,
-      data: Object.keys(fields).length > 0 ? fields : undefined,
-      idempotencyKey: args.idempotencyKey,
-    });
-    if (answers) {
-      await resumeTicket(env, written.ticket, {
-        type: "input_provided",
+    checkReplyFields(environment, queue, { answers, fields });
+    if (ticket.messageCount >= queue.policy.maxMessages)
+      return await refuseFullThread(environment, ticket, {
         actor: args.actor,
-        patch: { fields: withoutNulls({ ...ticket.fields, ...fields }) },
+        queue,
       });
-    }
-    return { ok: true as const, messageId: written.messageId, resumed: answers, duplicate: false };
+    await rateLimit(environment, "message", args.actor.ref);
+    return await postReply(environment, ticket, { answers, args, fields });
   },
+  returns: replyResult,
 });
+
+const holdArgs = {
+  actor: partyValidator,
+  blockers: v.optional(v.array(v.id("tickets"))),
+  claimSeq: v.number(),
+  reason: v.optional(v.string()),
+  ticketId: v.id("tickets"),
+  to: v.optional(v.string()),
+  waitingOn: v.optional(v.union(v.literal("blockers"), v.literal("external"))),
+};
+
+type HoldTarget = {
+  openBlockers: number;
+  state: string;
+  waitingOn: "blockers" | "external";
+};
+
+/** Link a hold's blockers, then pick what the ticket waits on and its waiting state; refuse a hold on blockers when none is open. */
+async function holdTarget(
+  environment: Environment,
+  ticket: Ticket,
+  args: ObjectType<typeof holdArgs>,
+): Promise<HoldTarget> {
+  const blockers = args.blockers ?? [];
+  const onBlockers = blockers.length > 0 || args.waitingOn === "blockers";
+  const added = await addBlockers(environment, ticket, {
+    actor: args.actor,
+    blockerIds: blockers,
+    options: { isNew: false },
+  });
+  const openBlockers = ticket.openBlockers + added;
+  if (onBlockers && openBlockers === 0) {
+    throw ticketsError(
+      "NOT_BLOCKED",
+      "every blocker is already completed; there is nothing to wait on",
+    );
+  }
+  const waitingOn = onBlockers ? "blockers" : "external";
+  const state = await waitingLanding(
+    environment,
+    ticket,
+    definedProps({ to: args.to, waitingOn }),
+  );
+  return { openBlockers, state, waitingOn };
+}
 
 /**
  * The holder pauses work. With blockers it links them and waits on them; without
@@ -771,41 +1336,132 @@ export const reply = mutation({
  * @throws `NO_LANDING_STATE` when the queue has no waiting state for this hold.
  */
 export const hold = mutation({
-  args: {
-    ticketId: v.id("tickets"),
-    actor: partyValidator,
-    claimSeq: v.number(),
-    blockers: v.optional(v.array(v.id("tickets"))),
-    waitingOn: v.optional(v.union(v.literal("blockers"), v.literal("external"))),
-    to: v.optional(v.string()),
-    reason: v.optional(v.string()),
-  },
-  returns: moveResult,
+  args: holdArgs,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
-    await assertHolder(env, ticket, args.actor, args.claimSeq, ["started"], "hold");
-    checkReason(env, args.reason);
-    const blockers = args.blockers ?? [];
-    const onBlockers = blockers.length > 0 || args.waitingOn === "blockers";
-    const added = await addBlockers(env, ticket, blockers, args.actor, { isNew: false });
-    const openBlockers = ticket.openBlockers + added;
-    if (onBlockers && openBlockers === 0) {
-      throw ticketsError("NOT_BLOCKED", "every blocker is already completed; there is nothing to wait on");
-    }
-    const waitingOn = onBlockers ? "blockers" : "external";
-    const state = await waitingLanding(env, ticket, waitingOn, args.to);
-    await stopLease(env, ticket._id);
-    const next = await transition(
-      env,
+    await assertHolder(environment, ticket, {
+      actor: args.actor,
+      allowed: ["started"],
+      claimSeq: args.claimSeq,
+      verb: "hold",
+    });
+    checkReason(environment, args.reason);
+    const { openBlockers, state, waitingOn } = await holdTarget(
+      environment,
       ticket,
-      { state, category: "waiting", waitingOn, openBlockers },
-      { type: "held", actor: args.actor, reason: args.reason },
+      args,
     );
+    await stopLease(environment, ticket._id);
+    const next = await transition(environment, ticket, {
+      meta: definedProps({
+        actor: args.actor,
+        reason: args.reason,
+        type: "held",
+      }),
+      patch: { category: "waiting", openBlockers, state, waitingOn },
+    });
     return moved(next);
   },
+  returns: moveResult,
 });
+
+const handoffArgs = {
+  actor: partyValidator,
+  claimSeq: v.number(),
+  fields: v.optional(scalarRecordValidator),
+  reason: v.optional(v.string()),
+  ticketId: v.id("tickets"),
+  toParty: v.optional(partyValidator),
+  toQueue: v.optional(v.string()),
+};
+
+type HandoffArgs = ObjectType<typeof handoffArgs>;
+
+/** Load the ticket a handoff moves, after checking it names a target; refused unless `actor` holds it. */
+async function heldForHandoff(
+  environment: Environment,
+  args: HandoffArgs,
+): Promise<Ticket> {
+  if (args.toQueue === undefined && args.toParty === undefined) {
+    throw ticketsError(
+      "INVALID_ARGUMENT",
+      "handoff needs toQueue, toParty or both",
+    );
+  }
+  const ticket = await loadTicket(environment, args.ticketId);
+  assertNotSealed(ticket);
+  await assertHolder(environment, ticket, {
+    actor: args.actor,
+    allowed: ["started"],
+    claimSeq: args.claimSeq,
+    verb: "handoff",
+  });
+  checkReason(environment, args.reason);
+  return ticket;
+}
+
+/** Why a guardrail refuses this handoff: `HOP_LIMIT` first, then `PING_PONG`; undefined when it may go ahead. */
+async function handoffRefusal(
+  environment: Environment,
+  ticket: Ticket,
+  { queue, target, toParty }: { queue: Queue; target: Queue; toParty?: Party },
+): Promise<"HOP_LIMIT" | "PING_PONG" | undefined> {
+  if (ticket.hopCount >= queue.policy.maxHops) return "HOP_LIMIT";
+  const bounced = await pingPong(
+    environment,
+    ticket,
+    definedProps({ party: toParty, queue: target.name }),
+  );
+  return bounced ? "PING_PONG" : undefined;
+}
+
+/** Where a handoff lands: started on `toParty` (keeping the state inside one queue), or unstarted and unassigned. */
+function handoffLanding(ticket: Ticket, target: Queue, toParty?: Party) {
+  if (!toParty)
+    return {
+      assigneeKind: undefined,
+      assigneeRef: undefined,
+      category: "unstarted" as const,
+      state: landingState(target, "unstarted"),
+    };
+  const sameQueue = target.name === ticket.queue;
+  return {
+    assigneeKind: toParty.kind,
+    assigneeRef: toParty.ref,
+    category: "started" as const,
+    state: sameQueue ? ticket.state : landingState(target, "started"),
+  };
+}
+
+/** Stop the lease, move the ticket to its new queue and holder, and start a lease for a new holder. */
+async function handTicket(
+  environment: Environment,
+  ticket: Ticket,
+  { args, target }: { args: HandoffArgs; target: Queue },
+) {
+  const fields = args.fields ?? {};
+  const landing = handoffLanding(ticket, target, args.toParty);
+  await stopLease(environment, ticket._id);
+  const next = await transition(environment, ticket, {
+    meta: definedProps({
+      actor: args.actor,
+      reason: args.reason,
+      type: "handed_off",
+    }),
+    patch: {
+      ...landing,
+      claimSeq: ticket.claimSeq + 1,
+      fields: withoutNulls({ ...ticket.fields, ...fields }),
+      hopCount: ticket.hopCount + 1,
+      queue: target.name,
+    },
+  });
+  if (args.toParty) await startLease(environment, next);
+  const { claimSeq, queue, state } = next;
+  return { claimSeq, ok: true as const, queue, state };
+}
 
 /**
  * Return a waiting ticket to work. Holder, or a trusted host call.
@@ -824,40 +1480,72 @@ export const hold = mutation({
  */
 export const resume = mutation({
   args: {
-    ticketId: v.id("tickets"),
     actor: partyValidator,
     claimSeq: v.optional(v.number()),
-    trusted: v.optional(v.boolean()),
-    to: v.optional(v.string()),
     reason: v.optional(v.string()),
+    ticketId: v.id("tickets"),
+    to: v.optional(v.string()),
+    trusted: v.optional(v.boolean()),
   },
-  returns: moveResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
-    await assertHolderOrTrusted(env, ticket, args, ["waiting"], "resume");
-    checkReason(env, args.reason);
-    const next = await resumeTicket(env, ticket, { type: "resumed", actor: args.actor, to: args.to, reason: args.reason });
+    await assertHolderOrTrusted(environment, ticket, {
+      allowed: ["waiting"],
+      args,
+      verb: "resume",
+    });
+    checkReason(environment, args.reason);
+    const next = await resumeTicket(
+      environment,
+      ticket,
+      definedProps({
+        actor: args.actor,
+        reason: args.reason,
+        to: args.to,
+        type: "resumed",
+      }),
+    );
     return moved(next);
   },
+  returns: moveResult,
 });
 
-async function pingPong(env: Env, ticket: Ticket, target: { queue: string; party?: Party }): Promise<boolean> {
-  const history = await recentTransitions(env, ticket._id);
+async function pingPong(
+  environment: Environment,
+  ticket: Ticket,
+  target: { party?: Party; queue: string },
+): Promise<boolean> {
+  const history = await recentTransitions(environment, ticket._id);
   const gaveAway = history.filter(
     (t) =>
       t.type === "handed_off" &&
-      (target.party === undefined ? t.fromQueue === target.queue : t.fromAssigneeRef === target.party.ref),
+      (target.party === undefined
+        ? t.fromQueue === target.queue
+        : t.fromAssigneeRef === target.party.ref),
   );
   return gaveAway.length >= 2;
 }
 
-async function refuseHandoff(env: Env, ticket: Ticket, actor: Party, reason: "HOP_LIMIT" | "PING_PONG") {
+async function refuseHandoff(
+  environment: Environment,
+  ticket: Ticket,
+  { actor, reason }: { actor: Party; reason: "HOP_LIMIT" | "PING_PONG" },
+) {
   const escalated =
-    ticket.escalatedAt === undefined && (await escalateTicket(env, ticket, SYSTEM_PARTY, `handoff refused: ${reason}`)) !== null;
-  if (!escalated) await recordTrip(env, ticket, actor, reason, "handoff refused");
-  return { ok: false as const, reason, escalated };
+    ticket.escalatedAt === undefined &&
+    (await escalateTicket(environment, ticket, {
+      actor: SYSTEM_PARTY,
+      reason: `handoff refused: ${reason}`,
+    })) !== null;
+  if (!escalated)
+    await recordTrip(environment, ticket, {
+      actor,
+      code: reason,
+      text: "handoff refused",
+    });
+  return { escalated, ok: false as const, reason };
 }
 
 /**
@@ -879,65 +1567,93 @@ async function refuseHandoff(env: Env, ticket: Ticket, actor: Party, reason: "HO
  * @throws `UNKNOWN_FIELD`, `INVALID_FIELD`, `MISSING_FIELD`, `TOO_MANY_FIELDS`, `TOO_LONG` when `fields` does not fit the target queue.
  */
 export const handoff = mutation({
-  args: {
-    ticketId: v.id("tickets"),
-    actor: partyValidator,
-    claimSeq: v.number(),
-    toQueue: v.optional(v.string()),
-    toParty: v.optional(partyValidator),
-    fields: v.optional(scalarRecordValidator),
-    reason: v.optional(v.string()),
+  args: handoffArgs,
+  handler: async (ctx, args) => {
+    const environment = await makeEnvironment(ctx);
+    const ticket = await heldForHandoff(environment, args);
+    const queue = await queueOf(environment, ticket.queue);
+    const target = await queueOf(environment, args.toQueue ?? ticket.queue);
+    checkFields(target.fields, args.fields ?? {}, {
+      limits: environment.limits,
+      options: { label: "fields", requireAll: false },
+    });
+    const reason = await handoffRefusal(
+      environment,
+      ticket,
+      definedProps({ queue, target, toParty: args.toParty }),
+    );
+    if (reason !== undefined)
+      return await refuseHandoff(environment, ticket, {
+        actor: args.actor,
+        reason,
+      });
+    return await handTicket(environment, ticket, { args, target });
   },
   returns: handoffResult,
-  handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    if (args.toQueue === undefined && args.toParty === undefined) {
-      throw ticketsError("INVALID_ARGUMENT", "handoff needs toQueue, toParty or both");
-    }
-    const ticket = await loadTicket(env, args.ticketId);
-    assertNotSealed(ticket);
-    await assertHolder(env, ticket, args.actor, args.claimSeq, ["started"], "handoff");
-    checkReason(env, args.reason);
-    const queue = await queueOf(env, ticket.queue);
-    const target = await queueOf(env, args.toQueue ?? ticket.queue);
-    const fields = args.fields ?? {};
-    checkFields(target.fields, fields, env.limits, { requireAll: false, label: "fields" });
-    if (ticket.hopCount >= queue.policy.maxHops) return await refuseHandoff(env, ticket, args.actor, "HOP_LIMIT");
-    if (await pingPong(env, ticket, { queue: target.name, party: args.toParty })) {
-      return await refuseHandoff(env, ticket, args.actor, "PING_PONG");
-    }
-    const sameQueue = target.name === ticket.queue;
-    const toParty = args.toParty;
-    const patch = toParty
-      ? {
-          state: sameQueue ? ticket.state : landingState(target, "started"),
-          category: "started" as const,
-          assigneeRef: toParty.ref,
-          assigneeKind: toParty.kind,
-        }
-      : {
-          state: landingState(target, "unstarted"),
-          category: "unstarted" as const,
-          assigneeRef: undefined,
-          assigneeKind: undefined,
-        };
-    await stopLease(env, ticket._id);
-    const next = await transition(
-      env,
-      ticket,
-      {
-        ...patch,
-        queue: target.name,
-        claimSeq: ticket.claimSeq + 1,
-        hopCount: ticket.hopCount + 1,
-        fields: withoutNulls({ ...ticket.fields, ...fields }),
-      },
-      { type: "handed_off", actor: args.actor, reason: args.reason },
-    );
-    if (toParty) await startLease(env, next);
-    return { ok: true as const, queue: next.queue, state: next.state, claimSeq: next.claimSeq };
-  },
 });
+
+const resolveArgs = {
+  actor: partyValidator,
+  body: v.optional(v.string()),
+  claimSeq: v.number(),
+  queue: v.optional(v.string()),
+  resolution: resolutionValidator,
+  result: v.optional(scalarRecordValidator),
+  ticketId: v.id("tickets"),
+  to: v.optional(v.string()),
+};
+
+type ResolveArgs = ObjectType<typeof resolveArgs>;
+
+/**
+ * Check a resolve: the result against the queue, the body and its message slot.
+ *
+ * @returns The done state the ticket lands in.
+ */
+async function checkResolve(
+  environment: Environment,
+  ticket: Ticket,
+  args: ResolveArgs,
+): Promise<string> {
+  const queue = await queueOf(environment, ticket.queue);
+  checkFields(queue.resultFields, args.result ?? {}, {
+    limits: environment.limits,
+    options: { label: "result", requireAll: args.resolution === "completed" },
+  });
+  if (args.body !== undefined) {
+    assertLength("body", args.body, environment.limits.maxBodyChars);
+    await takeMessageSlot(environment, ticket, { actor: args.actor, queue });
+  }
+  return landingState(queue, "done", definedProps({ to: args.to }));
+}
+
+/** Post the closing message, stop the lease and move the ticket to its done state. */
+async function finishResolved(
+  environment: Environment,
+  ticket: Ticket,
+  { args, state }: { args: ResolveArgs; state: string },
+): Promise<Ticket> {
+  let current = ticket;
+  if (args.body !== undefined) {
+    ({ ticket: current } = await insertMessage(environment, current, {
+      author: args.actor,
+      body: args.body,
+      kind: "message",
+      visibility: "public",
+    }));
+  }
+  await stopLease(environment, ticket._id);
+  return await transition(environment, current, {
+    meta: { actor: args.actor, type: "resolved" },
+    patch: {
+      category: "done",
+      resolution: args.resolution,
+      resolvedAt: environment.now,
+      result: withoutNulls(args.result ?? {}),
+      state,
+    },
+  });
+}
 
 /**
  * Finish a started ticket with a resolution and a typed result. `completed`
@@ -959,52 +1675,57 @@ export const handoff = mutation({
  * @throws `UNKNOWN_STATE`, `INVALID_TARGET` when `to` is not a state of the queue, or is not a done state.
  */
 export const resolve = mutation({
-  args: {
-    ticketId: v.id("tickets"),
-    actor: partyValidator,
-    claimSeq: v.number(),
-    resolution: resolutionValidator,
-    result: v.optional(scalarRecordValidator),
-    body: v.optional(v.string()),
-    to: v.optional(v.string()),
-    queue: v.optional(v.string()),
-  },
-  returns: moveResult,
+  args: resolveArgs,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertQueue(ticket, args.queue);
     assertNotSealed(ticket);
-    await assertHolder(env, ticket, args.actor, args.claimSeq, ["started"], "resolve");
-    const queue = await queueOf(env, ticket.queue);
-    const result = args.result ?? {};
-    checkFields(queue.resultFields, result, env.limits, {
-      requireAll: args.resolution === "completed",
-      label: "result",
+    await assertHolder(environment, ticket, {
+      actor: args.actor,
+      allowed: ["started"],
+      claimSeq: args.claimSeq,
+      verb: "resolve",
     });
-    if (args.body !== undefined) {
-      assertLength("body", args.body, env.limits.maxBodyChars);
-      await takeMessageSlot(env, ticket, queue, args.actor);
-    }
-    const state = landingState(queue, "done", args.to);
-    let current = ticket;
-    if (args.body !== undefined) {
-      current = (await insertMessage(env, current, { author: args.actor, visibility: "public", kind: "message", body: args.body })).ticket;
-    }
-    await stopLease(env, ticket._id);
-    const done = await transition(
-      env,
-      current,
-      { state, category: "done", resolution: args.resolution, result: withoutNulls(result), resolvedAt: env.now },
-      { type: "resolved", actor: args.actor },
-    );
-    await onBlockerEnded(env, done);
-    return moved(await afterEnd(env, done));
+    const state = await checkResolve(environment, ticket, args);
+    const done = await finishResolved(environment, ticket, { args, state });
+    await onBlockerEnded(environment, done);
+    return moved(await afterEnd(environment, done));
   },
+  returns: moveResult,
 });
 
+/** The patch that returns an ended ticket to unstarted, unassigned and without its resolution. */
+function reopenPatch(ticket: Ticket, queue: Queue, to: string | undefined) {
+  return {
+    assigneeKind: undefined,
+    assigneeRef: undefined,
+    canceledAt: undefined,
+    category: "unstarted" as const,
+    claimSeq: ticket.claimSeq + 1,
+    resolution: undefined,
+    resolvedAt: undefined,
+    result: undefined,
+    state: landingState(queue, "unstarted", definedProps({ to })),
+    waitingOn: undefined,
+  };
+}
+
+/** Schedule the due timer again for a reopened ticket whose due time has not been breached. */
+async function rearmDueTimer(
+  environment: Environment,
+  ticket: Ticket,
+): Promise<void> {
+  if (ticket.dueAt === undefined || ticket.dueBreachedAt !== undefined) return;
+  await environment.ctx.scheduler.runAt(
+    Math.max(ticket.dueAt, environment.now),
+    internal.internal_mutations.dueTimer,
+    { dueAt: ticket.dueAt, ticketId: ticket._id },
+  );
+}
+
 /**
- * Reopen a done or canceled ticket before it is sealed. Requester, or a trusted host call.
+ * Reopen a done or canceled ticket before the seal. Requester, or a trusted host call.
  *
  * Args: `ticketId` and `actor`; optional `trusted`, `to` (an unstarted state) and `reason`.
  * Returns where the ticket is now.
@@ -1019,49 +1740,35 @@ export const resolve = mutation({
  */
 export const reopen = mutation({
   args: {
-    ticketId: v.id("tickets"),
     actor: partyValidator,
-    trusted: v.optional(v.boolean()),
-    to: v.optional(v.string()),
     reason: v.optional(v.string()),
+    ticketId: v.id("tickets"),
+    to: v.optional(v.string()),
+    trusted: v.optional(v.boolean()),
   },
-  returns: moveResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
     assertCategory(ticket, ENDED, "reopen");
     assertRequesterOrTrusted(ticket, args.actor, args.trusted);
-    checkReason(env, args.reason);
-    const queue = await queueOf(env, ticket.queue);
-    await assertOpenRoom(env, ticket.requesterRef, queue);
+    checkReason(environment, args.reason);
+    const queue = await queueOf(environment, ticket.queue);
+    await assertOpenRoom(environment, ticket.requesterRef, queue);
     const wasCompleted = isCompleted(ticket);
-    const next = await transition(
-      env,
-      ticket,
-      {
-        state: landingState(queue, "unstarted", args.to),
-        category: "unstarted",
-        waitingOn: undefined,
-        assigneeRef: undefined,
-        assigneeKind: undefined,
-        claimSeq: ticket.claimSeq + 1,
-        resolution: undefined,
-        result: undefined,
-        resolvedAt: undefined,
-        canceledAt: undefined,
-      },
-      { type: "reopened", actor: args.actor, reason: args.reason },
-    );
-    if (wasCompleted) await onBlockerReopened(env, ticket._id);
-    if (ticket.dueAt !== undefined && ticket.dueBreachedAt === undefined) {
-      await ctx.scheduler.runAt(Math.max(ticket.dueAt, env.now), internal.internal_mutations.dueTimer, {
-        ticketId: ticket._id,
-        dueAt: ticket.dueAt,
-      });
-    }
+    const next = await transition(environment, ticket, {
+      meta: definedProps({
+        actor: args.actor,
+        reason: args.reason,
+        type: "reopened",
+      }),
+      patch: reopenPatch(ticket, queue, args.to),
+    });
+    if (wasCompleted) await onBlockerReopened(environment, ticket._id);
+    await rearmDueTimer(environment, ticket);
     return moved(next);
   },
+  returns: moveResult,
 });
 
 /**
@@ -1075,15 +1782,15 @@ export const reopen = mutation({
  * @throws `INVALID_MOVE` when the ticket is not done or canceled.
  */
 export const close = mutation({
-  args: { ticketId: v.id("tickets"), actor: partyValidator },
-  returns: moveResult,
+  args: { actor: partyValidator, ticketId: v.id("tickets") },
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
     assertCategory(ticket, ENDED, "close");
-    return moved(await seal(env, ticket, args.actor));
+    return moved(await seal(environment, ticket, args.actor));
   },
+  returns: moveResult,
 });
 
 /**
@@ -1101,32 +1808,43 @@ export const close = mutation({
  */
 export const cancel = mutation({
   args: {
-    ticketId: v.id("tickets"),
     actor: partyValidator,
-    trusted: v.optional(v.boolean()),
-    to: v.optional(v.string()),
     reason: v.optional(v.string()),
+    ticketId: v.id("tickets"),
+    to: v.optional(v.string()),
+    trusted: v.optional(v.boolean()),
   },
-  returns: moveResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
     assertCategory(ticket, ACTIVE, "cancel");
     assertRequesterOrTrusted(ticket, args.actor, args.trusted);
-    checkReason(env, args.reason);
-    const queue = await queueOf(env, ticket.queue);
-    const state = landingState(queue, "canceled", args.to);
-    await stopLease(env, ticket._id);
-    const next = await transition(
-      env,
-      ticket,
-      { state, category: "canceled", waitingOn: undefined, canceledAt: env.now },
-      { type: "canceled", actor: args.actor, reason: args.reason },
+    checkReason(environment, args.reason);
+    const queue = await queueOf(environment, ticket.queue);
+    const state = landingState(
+      queue,
+      "canceled",
+      definedProps({ to: args.to }),
     );
-    await onBlockerEnded(env, next);
-    return moved(await afterEnd(env, next));
+    await stopLease(environment, ticket._id);
+    const next = await transition(environment, ticket, {
+      meta: definedProps({
+        actor: args.actor,
+        reason: args.reason,
+        type: "canceled",
+      }),
+      patch: {
+        canceledAt: environment.now,
+        category: "canceled",
+        state,
+        waitingOn: undefined,
+      },
+    });
+    await onBlockerEnded(environment, next);
+    return moved(await afterEnd(environment, next));
   },
+  returns: moveResult,
 });
 
 /**
@@ -1146,41 +1864,145 @@ export const cancel = mutation({
  */
 export const escalate = mutation({
   args: {
-    ticketId: v.id("tickets"),
     actor: partyValidator,
     claimSeq: v.optional(v.number()),
-    trusted: v.optional(v.boolean()),
     reason: v.string(),
+    ticketId: v.id("tickets"),
+    trusted: v.optional(v.boolean()),
   },
-  returns: moveResult,
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
     assertNotSealed(ticket);
-    await assertHolderOrTrusted(env, ticket, args, ACTIVE, "escalate");
-    checkReason(env, args.reason);
-    const next = await escalateTicket(env, ticket, args.actor, args.reason);
-    if (!next) throw ticketsError("NO_ESCALATION", `queue "${ticket.queue}" has no escalateTo`);
+    await assertHolderOrTrusted(environment, ticket, {
+      allowed: ACTIVE,
+      args,
+      verb: "escalate",
+    });
+    checkReason(environment, args.reason);
+    const next = await escalateTicket(environment, ticket, {
+      actor: args.actor,
+      reason: args.reason,
+    });
+    if (!next)
+      throw ticketsError(
+        "NO_ESCALATION",
+        `queue "${ticket.queue}" has no escalateTo`,
+      );
     return moved(next);
   },
+  returns: moveResult,
 });
 
-async function findLink(
-  env: Env,
-  args: { ticketId: Id<"tickets">; relation: "blocks" | "duplicates" | "relates" | "ref"; toTicketId?: Id<"tickets">; refKind?: string; ref?: string },
-) {
+const linkArgs = {
+  actor: partyValidator,
+  label: v.optional(v.string()),
+  ref: v.optional(v.string()),
+  refKind: v.optional(v.string()),
+  relation: linkRelationValidator,
+  ticketId: v.id("tickets"),
+  toTicketId: v.optional(v.id("tickets")),
+};
+
+type LinkArgs = ObjectType<typeof linkArgs>;
+
+/** The stored link these arguments describe, or null. */
+async function findLink(environment: Environment, args: LinkArgs) {
   if (args.relation === "ref") {
-    return await env.ctx.db
+    return await environment.ctx.db
       .query("links")
-      .withIndex("by_ref", (q) => q.eq("refKind", args.refKind).eq("ref", args.ref).eq("ticketId", args.ticketId))
+      .withIndex("by_ref", (q) =>
+        q
+          .eq("refKind", args.refKind)
+          .eq("ref", args.ref)
+          .eq("ticketId", args.ticketId),
+      )
       .first();
   }
-  return await env.ctx.db
+  return await environment.ctx.db
     .query("links")
     .withIndex("by_ticket", (q) =>
-      q.eq("ticketId", args.ticketId).eq("relation", args.relation).eq("toTicketId", args.toTicketId),
+      q
+        .eq("ticketId", args.ticketId)
+        .eq("relation", args.relation)
+        .eq("toTicketId", args.toTicketId),
     )
     .first();
+}
+
+/** Refuse a `refKind`, `ref` or `label` over the string limit. */
+function checkLinkText(environment: Environment, args: LinkArgs): void {
+  for (const [name, value] of [
+    ["refKind", args.refKind],
+    ["ref", args.ref],
+    ["label", args.label],
+  ] as const) {
+    if (value !== undefined)
+      assertLength(name, value, environment.limits.maxStringChars);
+  }
+}
+
+/** Refuse a `ref` link without `refKind` and `ref` or with a `toTicketId`, and any other link without `toTicketId`. */
+function checkLinkShape(args: LinkArgs): void {
+  if (args.relation === "ref") {
+    if (!args.refKind || !args.ref || args.toTicketId !== undefined) {
+      throw ticketsError(
+        "INVALID_ARGUMENT",
+        "a ref link needs refKind and ref, and no toTicketId",
+      );
+    }
+  } else if (args.toTicketId === undefined) {
+    throw ticketsError(
+      "INVALID_ARGUMENT",
+      `a ${args.relation} link needs toTicketId`,
+    );
+  }
+}
+
+/** Make `blocker` block `toTicketId`, and count the block while the blocker stays open. */
+async function linkBlocker(
+  environment: Environment,
+  blocker: Ticket,
+  { actor, toTicketId }: { actor: Party; toTicketId: Id<"tickets"> },
+): Promise<Id<"links">> {
+  const blocked = await loadTicket(environment, toTicketId);
+  assertNotSealed(blocked);
+  const added = await addBlocker(environment, blocked, {
+    actor,
+    blockerId: blocker._id,
+    options: { isNew: false },
+  });
+  if (added.open)
+    await environment.ctx.db.patch("tickets", blocked._id, {
+      openBlockers: blocked.openBlockers + 1,
+    });
+  return added.linkId;
+}
+
+/** Insert a link that is not a block, after checking its other ticket exists and is not this one. */
+async function insertLink(
+  environment: Environment,
+  ticket: Ticket,
+  args: LinkArgs,
+): Promise<Id<"links">> {
+  if (args.toTicketId !== undefined) {
+    if (args.toTicketId === ticket._id)
+      throw ticketsError("INVALID_ARGUMENT", "a ticket cannot link to itself");
+    await loadTicket(environment, args.toTicketId);
+  }
+  return await environment.ctx.db.insert(
+    "links",
+    definedProps({
+      createdAt: environment.now,
+      createdByRef: args.actor.ref,
+      label: args.label,
+      ref: args.ref,
+      refKind: args.refKind,
+      relation: args.relation,
+      ticketId: ticket._id,
+      toTicketId: args.toTicketId,
+    }),
+  );
 }
 
 /**
@@ -1199,55 +2021,23 @@ async function findLink(
  * @throws `CYCLE`, `GRAPH_TOO_DEEP` when a `blocks` link would close a cycle (or make a ticket block itself), or the blocker chain is too long to check.
  */
 export const link = mutation({
-  args: {
-    ticketId: v.id("tickets"),
-    actor: partyValidator,
-    relation: linkRelationValidator,
-    toTicketId: v.optional(v.id("tickets")),
-    refKind: v.optional(v.string()),
-    ref: v.optional(v.string()),
-    label: v.optional(v.string()),
+  args: linkArgs,
+  handler: async (ctx, args) => {
+    const environment = await makeEnvironment(ctx);
+    const ticket = await loadTicket(environment, args.ticketId);
+    assertNotSealed(ticket);
+    checkLinkText(environment, args);
+    const existing = await findLink(environment, args);
+    checkLinkShape(args);
+    if (existing) return existing._id;
+    if (args.relation === "blocks" && args.toTicketId)
+      return await linkBlocker(environment, ticket, {
+        actor: args.actor,
+        toTicketId: args.toTicketId,
+      });
+    return await insertLink(environment, ticket, args);
   },
   returns: v.id("links"),
-  handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
-    const ticket = await loadTicket(env, args.ticketId);
-    assertNotSealed(ticket);
-    for (const [name, value] of [["refKind", args.refKind], ["ref", args.ref], ["label", args.label]] as const) {
-      if (value !== undefined) assertLength(name, value, env.limits.maxStringChars);
-    }
-    const existing = await findLink(env, args);
-    if (args.relation === "ref") {
-      if (!args.refKind || !args.ref || args.toTicketId !== undefined) {
-        throw ticketsError("INVALID_ARGUMENT", "a ref link needs refKind and ref, and no toTicketId");
-      }
-    } else if (args.toTicketId === undefined) {
-      throw ticketsError("INVALID_ARGUMENT", `a ${args.relation} link needs toTicketId`);
-    }
-    if (existing) return existing._id;
-    const toTicketId = args.toTicketId;
-    if (args.relation === "blocks" && toTicketId) {
-      const blocked = await loadTicket(env, toTicketId);
-      assertNotSealed(blocked);
-      const added = await addBlocker(env, blocked, ticket._id, args.actor, { isNew: false });
-      if (added.open) await ctx.db.patch("tickets", blocked._id, { openBlockers: blocked.openBlockers + 1 });
-      return added.linkId;
-    }
-    if (args.toTicketId !== undefined) {
-      if (args.toTicketId === ticket._id) throw ticketsError("INVALID_ARGUMENT", "a ticket cannot link to itself");
-      await loadTicket(env, args.toTicketId);
-    }
-    return await ctx.db.insert("links", {
-      ticketId: ticket._id,
-      relation: args.relation,
-      toTicketId: args.toTicketId,
-      refKind: args.refKind,
-      ref: args.ref,
-      label: args.label,
-      createdByRef: args.actor.ref,
-      createdAt: env.now,
-    });
-  },
 });
 
 /**
@@ -1261,18 +2051,25 @@ export const link = mutation({
  */
 export const unlink = mutation({
   args: { linkId: v.id("links") },
-  returns: v.null(),
   handler: async (ctx, args) => {
-    const env = await makeEnv(ctx);
+    const environment = await makeEnvironment(ctx);
     const row = await ctx.db.get("links", args.linkId);
-    if (!row) throw ticketsError("NOT_FOUND", `link ${args.linkId} does not exist`);
-    const touched = row.relation === "blocks" ? [row.toTicketId] : [row.ticketId];
-    const tickets = await Promise.all(touched.map((id) => (id === undefined ? null : ctx.db.get("tickets", id))));
+    if (!row)
+      throw ticketsError("NOT_FOUND", `link ${args.linkId} does not exist`);
+    const touched =
+      row.relation === "blocks" ? [row.toTicketId] : [row.ticketId];
+    const tickets = await Promise.all(
+      touched.map((id) =>
+        id === undefined ? Promise.resolve(null) : ctx.db.get("tickets", id),
+      ),
+    );
     for (const ticket of tickets) {
       if (ticket) assertNotSealed(ticket);
     }
-    if (row.relation === "blocks") await removeBlocker(env, row);
-    else await ctx.db.delete("links", row._id);
+    await (row.relation === "blocks"
+      ? removeBlocker(environment, row)
+      : ctx.db.delete("links", row._id));
     return null;
   },
+  returns: v.null(),
 });
