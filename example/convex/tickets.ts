@@ -1,9 +1,11 @@
-import { Tickets, defineQueue } from "../../src/client/index.js";
+import { defineQueue, Tickets } from "../../src/client/index.js";
 import {
   agentQueue,
   deskQueue,
   projectQueue,
 } from "../../src/client/presets.js";
+import { inOrder } from "../../src/shared.js";
+
 import { components, internal } from "./_generated/api.js";
 
 const MINUTE = 60_000;
@@ -15,58 +17,65 @@ const MINUTE = 60_000;
  * - `billing-humans`: the desk preset, where billing escalates.
  * - `eng`: the project preset with an estimate field.
  */
-const queues = {
-  billing: defineQueue(
-    agentQueue({
-      fields: {
-        amount: { type: "number", required: true },
-        currency: { type: "enum", options: ["EUR", "USD"], required: true },
-        orderId: { type: "string" },
-      },
-      result: {
-        refunded: { type: "boolean", required: true },
-        refundId: { type: "string" },
-      },
-      policy: {
-        dueInMs: 60 * MINUTE,
-        maxHops: 6,
-        escalateTo: "billing-humans",
-      },
+const queues = inOrder(
+  {
+    approvals: defineQueue({
+      fields: { amount: { required: true, type: "number" } },
+      policy: { leaseMs: null },
+      result: { approved: { required: true, type: "boolean" } },
     }),
-  ),
-  approvals: defineQueue({
-    fields: { amount: { type: "number", required: true } },
-    result: { approved: { type: "boolean", required: true } },
-    policy: { leaseMs: null },
-  }),
-  "billing-humans": defineQueue(deskQueue()),
-  eng: defineQueue(projectQueue({ fields: { estimate: { type: "number" } } })),
-};
+    billing: defineQueue(
+      agentQueue({
+        fields: {
+          amount: { required: true, type: "number" },
+          currency: { options: ["EUR", "USD"], required: true, type: "enum" },
+          orderId: { type: "string" },
+        },
+        policy: {
+          dueInMs: 60 * MINUTE,
+          escalateTo: "billing-humans",
+          maxHops: 6,
+        },
+        result: {
+          refunded: { required: true, type: "boolean" },
+          refundId: { type: "string" },
+        },
+      }),
+    ),
+    "billing-humans": defineQueue(deskQueue()),
+    eng: defineQueue(
+      projectQueue({ fields: { estimate: { type: "number" } } }),
+    ),
+  },
+  ["billing", "approvals", "billing-humans", "eng"],
+);
 
 /** The main mount's client. The explicit type keeps the generated api from referring back to itself. */
-export const tickets: Tickets<typeof queues> = new Tickets(components.tickets, {
-  queues,
-  onEvent: internal.hooks.onEvent,
-});
+export const tickets: Tickets<typeof queues> = new Tickets<typeof queues>(
+  components.tickets,
+  {
+    onEvent: internal.internal_mutations.onEvent,
+    queues,
+  },
+);
 
 const strictQueues = { jobs: defineQueue({}) };
 
 /** A second mount of the same component, with a hook that always throws. */
-export const strictTickets: Tickets<typeof strictQueues> = new Tickets(
-  components.strictTickets,
-  {
-    queues: strictQueues,
-    onEvent: internal.hooks.failingHook,
-    limits: { opensPerMinute: 2 },
-    retentionMs: 30 * 24 * 60 * MINUTE,
-  },
-);
+export const strictTickets: Tickets<typeof strictQueues> = new Tickets<
+  typeof strictQueues
+>(components.strictTickets, {
+  limits: { opensPerMinute: 2 },
+  onEvent: internal.internal_mutations.failingHook,
+  queues: strictQueues,
+  retentionMs: 30 * 24 * 60 * MINUTE,
+});
 
 /** The parties of the refund example. In a real app the host binds these from its auth. */
 export const parties = {
-  support: { ref: "agent:support", kind: "agent" },
-  billing: { ref: "agent:billing", kind: "agent" },
-  approver: { ref: "user:approver", kind: "human" },
-  lead: { ref: "user:lead", kind: "human" },
-  coder: { ref: "agent:coder", kind: "agent" },
+  approver: { kind: "human", ref: "user:approver" },
+  billing: { kind: "agent", ref: "agent:billing" },
+  coder: { kind: "agent", ref: "agent:coder" },
+  lead: { kind: "human", ref: "user:lead" },
+  support: { kind: "agent", ref: "agent:support" },
 } as const;

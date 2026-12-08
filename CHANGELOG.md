@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Internal: code meets @vllnt/eslint-config 2.4.0 and @vllnt/typescript with no loosening; no API change.
+
 ## [0.1.0] - 2026-11-28
 
 First version. Canary builds of `0.1.0` are published under the npm `canary` tag

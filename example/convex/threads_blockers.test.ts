@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { SYSTEM_PARTY, Tickets, defineQueue, isTicketsError } from "../../src/client/index.js";
+
 import type {
   Party,
   ReplyResult,
@@ -11,10 +11,33 @@ import type {
   TicketsErrorCode,
   Visibility,
 } from "../../src/client/index.js";
+import {
+  defineQueue,
+  isTicketsError,
+  SYSTEM_PARTY,
+  Tickets,
+} from "../../src/client/index.js";
 import { deskQueue, projectQueue } from "../../src/client/presets.js";
+import { definedProps, inOrder } from "../../src/shared.js";
+
 import { components, internal } from "./_generated/api.js";
-import { A, B, C, DAY, HUMAN, LEAD, MINUTE, REQ, drain, events, expectCode, lab, setup, syncLab } from "./harness.helper.js";
-import type { T } from "./harness.helper.js";
+import type { T } from "./harness_helper.js";
+import {
+  A,
+  B,
+  C,
+  DAY,
+  drain,
+  events,
+  expectCode,
+  HUMAN,
+  lab,
+  LEAD,
+  MINUTE,
+  REQ,
+  setup,
+  syncLab,
+} from "./harness_helper.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -22,32 +45,35 @@ afterEach(() => {
 
 /** Small caps so every limit is cheap to reach: 3 messages per ticket, 5 per minute, 10 characters per body. */
 const chat = new Tickets(components.tickets, {
-  queues: {
-    talk: defineQueue({
-      fields: { note: { type: "string" } },
-      policy: { leaseMs: null, maxMessages: 3, escalateTo: "humans" },
-    }),
-    solo: defineQueue({ policy: { leaseMs: null, maxMessages: 2 } }),
-    plain: defineQueue({ policy: { leaseMs: null } }),
-    humans: defineQueue(deskQueue({ policy: { maxMessages: 3 } })),
-  },
-  limits: { messagesPerMinute: 5, maxBodyChars: 10 },
-  onEvent: internal.hooks.recordOnly,
+  limits: { maxBodyChars: 10, messagesPerMinute: 5 },
+  onEvent: internal.internal_mutations.recordOnly,
+  queues: inOrder(
+    {
+      humans: defineQueue(deskQueue({ policy: { maxMessages: 3 } })),
+      plain: defineQueue({ policy: { leaseMs: null } }),
+      solo: defineQueue({ policy: { leaseMs: null, maxMessages: 2 } }),
+      talk: defineQueue({
+        fields: { note: { type: "string" } },
+        policy: { escalateTo: "humans", leaseMs: null, maxMessages: 3 },
+      }),
+    },
+    ["talk", "solo", "plain", "humans"],
+  ),
 });
 
 /** Small graph caps: 2 blockers per ticket, 2 dependents per blocker, a walk of 3 tickets. */
 const graph = new Tickets(components.tickets, {
+  limits: { maxBlocked: 2, maxBlockers: 2, maxGraphWalk: 3 },
+  onEvent: internal.internal_mutations.recordOnly,
   queues: {
     g: defineQueue(projectQueue()),
     w: defineQueue({ policy: { leaseMs: null } }),
   },
-  limits: { maxBlockers: 2, maxBlocked: 2, maxGraphWalk: 3 },
-  onEvent: internal.hooks.recordOnly,
 });
 
 const PAGE = { cursor: null, numItems: 100 };
 
-function must<V>(value: V | null | undefined, what: string): V {
+function must<TValue>(value: null | TValue | undefined, what: string): TValue {
   if (value === undefined || value === null) throw new Error(`missing ${what}`);
   return value;
 }
@@ -58,7 +84,9 @@ async function ready(): Promise<T> {
   return t;
 }
 
-async function readyWith(client: { sync(ctx: RunMutationCtx): Promise<unknown> }): Promise<T> {
+async function readyWith(client: {
+  sync(ctx: RunMutationCtx): Promise<unknown>;
+}): Promise<T> {
   const t = setup();
   await t.run(async (ctx) => {
     await client.sync(ctx);
@@ -67,10 +95,7 @@ async function readyWith(client: { sync(ctx: RunMutationCtx): Promise<unknown> }
 }
 
 async function caught(promise: Promise<unknown>): Promise<unknown> {
-  return await promise.then(
-    () => undefined,
-    (error: unknown) => error,
-  );
+  return await promise.catch((error: unknown) => error);
 }
 
 function retryAtOf(error: unknown): number | undefined {
@@ -78,7 +103,10 @@ function retryAtOf(error: unknown): number | undefined {
 }
 
 /** Resolve to true when the call worked, to false when it failed with `code`; any other failure is rethrown. */
-async function allowing(promise: Promise<unknown>, code: TicketsErrorCode): Promise<boolean> {
+async function allowing(
+  promise: Promise<unknown>,
+  code: TicketsErrorCode,
+): Promise<boolean> {
   try {
     await promise;
     return true;
@@ -88,115 +116,246 @@ async function allowing(promise: Promise<unknown>, code: TicketsErrorCode): Prom
   }
 }
 
-function accepted(result: ReplyResult): { messageId: string; resumed: boolean; duplicate: boolean } {
+function accepted(result: ReplyResult): {
+  duplicate: boolean;
+  messageId: string;
+  resumed: boolean;
+} {
   if (!result.ok) throw new Error(`reply refused: ${result.reason}`);
   return result;
 }
 
-async function detail(t: T, ticketId: string, view?: Visibility): Promise<TicketDetail> {
-  return must(await t.run((ctx) => lab.get(ctx, { ticketId, view })), `ticket ${ticketId}`);
+async function detail(
+  t: T,
+  ticketId: string,
+  view?: Visibility,
+): Promise<TicketDetail> {
+  return must(
+    await t.run((ctx) => lab.get(ctx, definedProps({ ticketId, view }))),
+    `ticket ${ticketId}`,
+  );
 }
 
 async function history(t: T, ticketId: string) {
-  const page = await t.run((ctx) => lab.listTransitions(ctx, { ticketId, paginationOpts: PAGE }));
+  const page = await t.run((ctx) =>
+    lab.listTransitions(ctx, { paginationOpts: PAGE, ticketId }),
+  );
   return page.page;
 }
 
 async function historyTypes(t: T, ticketId: string): Promise<string[]> {
-  return (await history(t, ticketId)).map((row) => row.type);
+  const rows = await history(t, ticketId);
+  return rows.map((row) => row.type);
 }
 
 async function thread(t: T, ticketId: string, view?: Visibility) {
-  const page = await t.run((ctx) => lab.listMessages(ctx, { ticketId, view, paginationOpts: PAGE }));
+  const page = await t.run((ctx) =>
+    lab.listMessages(
+      ctx,
+      definedProps({ paginationOpts: PAGE, ticketId, view }),
+    ),
+  );
   return page.page;
 }
 
 /** Hook event types for one ticket in seq order: the hooks of one batch of transitions may arrive in any order. */
 async function eventTypes(t: T, ticketId: string): Promise<string[]> {
   await drain(t);
-  return (await events(t))
+  const sent = await events(t);
+  return sent
     .filter((row) => row.ticketId === ticketId)
     .sort((x, y) => x.seq - y.seq)
     .map((row) => row.type);
 }
 
 async function lastTransitionAt(t: T, ticketId: string): Promise<number> {
-  return must((await history(t, ticketId)).at(-1), "last transition").at;
+  const rows = await history(t, ticketId);
+  return must(rows.at(-1), "last transition").at;
 }
 
 async function counter(t: T, ticketId: string): Promise<number> {
-  return (await detail(t, ticketId)).ticket.openBlockers;
+  const current = await detail(t, ticketId);
+  return current.ticket.openBlockers;
 }
 
-async function openAgent(t: T, fields: { amount: number; note?: string } = { amount: 1 }): Promise<string> {
-  return await t.run((ctx) => lab.open(ctx, { queue: "agent", actor: REQ, title: "job", fields }));
+async function openAgent(
+  t: T,
+  fields?: { amount: number; note?: string },
+): Promise<string> {
+  return await t.run((ctx) =>
+    lab.open(ctx, {
+      actor: REQ,
+      fields: fields ?? { amount: 1 },
+      queue: "agent",
+      title: "job",
+    }),
+  );
 }
 
 async function openPeople(t: T): Promise<string> {
-  return await t.run((ctx) => lab.open(ctx, { queue: "people", actor: REQ, title: "approval" }));
+  return await t.run((ctx) =>
+    lab.open(ctx, { actor: REQ, queue: "people", title: "approval" }),
+  );
 }
 
 async function openDesk(t: T): Promise<string> {
-  return await t.run((ctx) => lab.open(ctx, { queue: "humans", actor: REQ, title: "question" }));
+  return await t.run((ctx) =>
+    lab.open(ctx, { actor: REQ, queue: "humans", title: "question" }),
+  );
 }
 
-async function openProj(t: T, title: string, extra: { blockedBy?: string[]; to?: "backlog" | "todo" } = {}): Promise<string> {
-  return await t.run((ctx) => lab.open(ctx, { queue: "proj", actor: LEAD, title, ...extra }));
+async function openProj(
+  t: T,
+  title: string,
+  extra: { blockedBy?: string[]; to?: "backlog" | "todo" } = {},
+): Promise<string> {
+  return await t.run((ctx) =>
+    lab.open(ctx, { actor: LEAD, queue: "proj", title, ...extra }),
+  );
 }
 
 async function openSealed(t: T): Promise<string> {
-  const ticketId = await t.run((ctx) => lab.open(ctx, { queue: "instant", actor: REQ, title: "sealed at once" }));
+  const ticketId = await t.run((ctx) =>
+    lab.open(ctx, { actor: REQ, queue: "instant", title: "sealed at once" }),
+  );
   const claimSeq = await take(t, ticketId, A);
-  await t.run((ctx) => lab.resolve(ctx, { ticketId, actor: A, claimSeq, resolution: "completed" }));
+  await t.run((ctx) =>
+    lab.resolve(ctx, { actor: A, claimSeq, resolution: "completed", ticketId }),
+  );
   return ticketId;
 }
 
 async function take(t: T, ticketId: string, actor: Party): Promise<number> {
-  const result = await t.run((ctx) => lab.claim(ctx, { ticketId, actor }));
-  if (!result.ok) throw new Error(`claim of ${ticketId} failed: ${result.reason}`);
+  const result = await t.run((ctx) => lab.claim(ctx, { actor, ticketId }));
+  if (!result.ok)
+    throw new Error(`claim of ${ticketId} failed: ${result.reason}`);
   return result.claimSeq;
 }
 
 /** Claim a ticket of a queue with no required result and end it with `resolution`. */
-async function complete(t: T, ticketId: string, actor: Party = A, resolution: Resolution = "completed"): Promise<void> {
+async function complete(
+  t: T,
+  ticketId: string,
+  {
+    actor = A,
+    resolution = "completed",
+  }: { actor?: Party; resolution?: Resolution } = {},
+): Promise<void> {
   const claimSeq = await take(t, ticketId, actor);
-  await t.run((ctx) => lab.resolve(ctx, { ticketId, actor, claimSeq, resolution }));
+  await t.run((ctx) =>
+    lab.resolve(ctx, { actor, claimSeq, resolution, ticketId }),
+  );
 }
 
-async function endBlocker(t: T, ticketId: string, how: "canceled" | Resolution): Promise<void> {
-  if (how === "canceled") await t.run((ctx) => lab.cancel(ctx, { ticketId, actor: LEAD, trusted: true }));
-  else await complete(t, ticketId, HUMAN, how);
+async function endBlocker(
+  t: T,
+  ticketId: string,
+  how: "canceled" | Resolution,
+): Promise<void> {
+  await (how === "canceled"
+    ? t.run((ctx) => lab.cancel(ctx, { actor: LEAD, ticketId, trusted: true }))
+    : complete(t, ticketId, { actor: HUMAN, resolution: how }));
 }
 
 async function reopenTicket(t: T, ticketId: string): Promise<void> {
-  await t.run((ctx) => lab.reopen(ctx, { ticketId, actor: LEAD, trusted: true }));
+  await t.run((ctx) =>
+    lab.reopen(ctx, { actor: LEAD, ticketId, trusted: true }),
+  );
 }
 
-function say(t: T, ticketId: string, actor: Party, body: string, visibility?: Visibility) {
-  return t.run(async (ctx) => accepted(await lab.reply(ctx, { ticketId, actor, body, visibility })));
+function say(
+  t: T,
+  ticketId: string,
+  {
+    actor,
+    body,
+    visibility,
+  }: { actor: Party; body: string; visibility?: Visibility },
+) {
+  return t.run(async (ctx) =>
+    accepted(
+      await lab.reply(ctx, definedProps({ actor, body, ticketId, visibility })),
+    ),
+  );
 }
 
 function block(t: T, blocker: string, blocked: string): Promise<string> {
-  return t.run((ctx) => lab.link(ctx, { ticketId: blocker, actor: LEAD, relation: "blocks", toTicketId: blocked }));
+  return t.run((ctx) =>
+    lab.link(ctx, {
+      actor: LEAD,
+      relation: "blocks",
+      ticketId: blocker,
+      toTicketId: blocked,
+    }),
+  );
 }
 
-function linkTo(t: T, ticketId: string, relation: "duplicates" | "relates", toTicketId: string): Promise<string> {
-  return t.run((ctx) => lab.link(ctx, { ticketId, actor: LEAD, relation, toTicketId }));
+function linkTo(
+  t: T,
+  ticketId: string,
+  {
+    relation,
+    toTicketId,
+  }: { relation: "duplicates" | "relates"; toTicketId: string },
+): Promise<string> {
+  return t.run((ctx) =>
+    lab.link(ctx, { actor: LEAD, relation, ticketId, toTicketId }),
+  );
 }
 
-function label(t: T, ticketId: string, name: string, refKind = "label"): Promise<string> {
-  return t.run((ctx) => lab.link(ctx, { ticketId, actor: LEAD, relation: "ref", refKind, ref: name }));
+function label(
+  t: T,
+  ticketId: string,
+  { name, refKind = "label" }: { name: string; refKind?: string },
+): Promise<string> {
+  return t.run((ctx) =>
+    lab.link(ctx, {
+      actor: LEAD,
+      ref: name,
+      refKind,
+      relation: "ref",
+      ticketId,
+    }),
+  );
 }
 
-function hold(t: T, ticketId: string, actor: Party, claimSeq: number, extra: { blockers?: string[]; waitingOn?: "blockers" | "external" } = {}) {
-  return t.run((ctx) => lab.hold(ctx, { ticketId, actor, claimSeq, ...extra }));
+function hold(
+  t: T,
+  ticketId: string,
+  {
+    actor,
+    claimSeq,
+    extra = {},
+  }: {
+    actor: Party;
+    claimSeq: number;
+    extra?: { blockers?: string[]; waitingOn?: "blockers" | "external" };
+  },
+) {
+  return t.run((ctx) => lab.hold(ctx, { actor, claimSeq, ticketId, ...extra }));
 }
 
-function askRaw(t: T, args: { ticketId: string; actor: Party; claimSeq: number; fields: string[] }) {
-  return t.run((ctx) => ctx.runMutation(lab.component.mutations.requestInput, { ...args, body: "Which?" }));
+function askRaw(
+  t: T,
+  args: { actor: Party; claimSeq: number; fields: string[]; ticketId: string },
+) {
+  return t.run((ctx) =>
+    ctx.runMutation(lab.component.mutations.requestInput, {
+      ...args,
+      body: "Which?",
+    }),
+  );
 }
 
-function replyRaw(t: T, args: { ticketId: string; actor: Party; body: string; fields: Record<string, Scalar> }) {
+function replyRaw(
+  t: T,
+  args: {
+    actor: Party;
+    body: string;
+    fields: Record<string, Scalar>;
+    ticketId: string;
+  },
+) {
   return t.run((ctx) => ctx.runMutation(lab.component.mutations.reply, args));
 }
 
@@ -205,13 +364,22 @@ describe("the thread: public and internal views", () => {
     const t = await ready();
     const id = await openAgent(t);
     await take(t, id, A);
-    await say(t, id, REQ, "public from the requester");
-    await say(t, id, A, "internal: the card is expired", "internal");
-    await say(t, id, A, "public from the holder");
+    await say(t, id, { actor: REQ, body: "public from the requester" });
+    await say(t, id, {
+      actor: A,
+      body: "internal: the card is expired",
+      visibility: "internal",
+    });
+    await say(t, id, { actor: A, body: "public from the holder" });
 
     const publicView = await detail(t, id);
-    expect(publicView.messages.map((m) => m.body)).toEqual(["public from the requester", "public from the holder"]);
-    expect(publicView.messages.every((m) => m.visibility === "public")).toBe(true);
+    expect(publicView.messages.map((m) => m.body)).toEqual([
+      "public from the requester",
+      "public from the holder",
+    ]);
+    expect(publicView.messages.every((m) => m.visibility === "public")).toBe(
+      true,
+    );
 
     const internalView = await detail(t, id, "internal");
     expect(internalView.messages.map((m) => [m.visibility, m.body])).toEqual([
@@ -226,24 +394,49 @@ describe("the thread: public and internal views", () => {
     const t = await ready();
     const id = await openAgent(t);
     await take(t, id, A);
-    await say(t, id, A, "one");
-    await say(t, id, B, "two internal", "internal");
-    await say(t, id, REQ, "three");
-    await say(t, id, A, "four internal", "internal");
+    await say(t, id, { actor: A, body: "one" });
+    await say(t, id, {
+      actor: B,
+      body: "two internal",
+      visibility: "internal",
+    });
+    await say(t, id, { actor: REQ, body: "three" });
+    await say(t, id, {
+      actor: A,
+      body: "four internal",
+      visibility: "internal",
+    });
 
-    expect((await thread(t, id)).map((m) => [m.seq, m.body])).toEqual([
+    const messages = await thread(t, id);
+    expect(messages.map((m) => [m.seq, m.body])).toEqual([
       [1, "one"],
       [3, "three"],
     ]);
     const internal = await thread(t, id, "internal");
     expect(internal.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
-    expect(internal.map((m) => m.authorRef)).toEqual([A.ref, B.ref, REQ.ref, A.ref]);
+    expect(internal.map((m) => m.authorRef)).toEqual([
+      A.ref,
+      B.ref,
+      REQ.ref,
+      A.ref,
+    ]);
 
-    const first = await t.run((ctx) => lab.listMessages(ctx, { ticketId: id, paginationOpts: { cursor: null, numItems: 1 } }));
-    const second = await t.run((ctx) =>
-      lab.listMessages(ctx, { ticketId: id, paginationOpts: { cursor: first.continueCursor, numItems: 1 } }),
+    const first = await t.run((ctx) =>
+      lab.listMessages(ctx, {
+        paginationOpts: { cursor: null, numItems: 1 },
+        ticketId: id,
+      }),
     );
-    expect([...first.page, ...second.page].map((m) => m.body)).toEqual(["one", "three"]);
+    const second = await t.run((ctx) =>
+      lab.listMessages(ctx, {
+        paginationOpts: { cursor: first.continueCursor, numItems: 1 },
+        ticketId: id,
+      }),
+    );
+    expect([...first.page, ...second.page].map((m) => m.body)).toEqual([
+      "one",
+      "three",
+    ]);
   });
 });
 
@@ -252,43 +445,92 @@ describe("requestInput", () => {
     const t = await ready();
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
-    expect((await detail(t, id)).leaseExpiresAt).toBeDefined();
+    const current = await detail(t, id);
+    expect(current.leaseExpiresAt).toBeDefined();
 
     const asked = await t.run((ctx) =>
-      lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Which note?", fields: ["note", "urgent"] }),
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which note?",
+        claimSeq,
+        fields: ["note", "urgent"],
+        queue: "agent",
+        ticketId: id,
+      }),
     );
-    expect(asked).toMatchObject({ queue: "agent", state: "waiting", category: "waiting", claimSeq });
+    expect(asked).toMatchObject({
+      category: "waiting",
+      claimSeq,
+      queue: "agent",
+      state: "waiting",
+    });
 
     const after = await detail(t, id);
-    expect(after.ticket).toMatchObject({ state: "waiting", category: "waiting", waitingOn: "requester", assigneeRef: A.ref });
+    expect(after.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      category: "waiting",
+      state: "waiting",
+      waitingOn: "requester",
+    });
     expect(after.leaseExpiresAt).toBeUndefined();
     expect(after.messages.at(-1)).toMatchObject({
-      kind: "input_request",
-      visibility: "public",
       authorRef: A.ref,
       body: "Which note?",
+      kind: "input_request",
       requestedFields: ["note", "urgent"],
+      visibility: "public",
     });
 
     await drain(t, 10 * MINUTE);
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", assigneeRef: A.ref, leaseExpiryCount: 0 });
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      category: "waiting",
+      leaseExpiryCount: 0,
+    });
   });
 
   test("a desk queue lands requestInput on pending and hold on on_hold, and the requester's reply returns it to open", async () => {
     const t = await ready();
     const id = await openDesk(t);
     const claimSeq = await take(t, id, A);
-    expect((await detail(t, id)).ticket.state).toBe("open");
+    const current = await detail(t, id);
+    expect(current.ticket.state).toBe("open");
 
-    const asked = await t.run((ctx) => lab.requestInput(ctx, { queue: "humans", ticketId: id, actor: A, claimSeq, body: "Which order?" }));
-    expect(asked).toMatchObject({ state: "pending", category: "waiting" });
-    expect((await detail(t, id)).ticket).toMatchObject({ state: "pending", waitingOn: "requester" });
+    const asked = await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which order?",
+        claimSeq,
+        queue: "humans",
+        ticketId: id,
+      }),
+    );
+    expect(asked).toMatchObject({ category: "waiting", state: "pending" });
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      state: "pending",
+      waitingOn: "requester",
+    });
 
-    expect(await say(t, id, REQ, "Order 7")).toMatchObject({ resumed: true });
-    expect((await detail(t, id)).ticket).toMatchObject({ state: "open", category: "started" });
+    expect(await say(t, id, { actor: REQ, body: "Order 7" })).toMatchObject({
+      resumed: true,
+    });
+    const current3 = await detail(t, id);
+    expect(current3.ticket).toMatchObject({
+      category: "started",
+      state: "open",
+    });
 
-    expect(await hold(t, id, A, claimSeq)).toMatchObject({ state: "on_hold", category: "waiting" });
-    expect((await detail(t, id)).ticket).toMatchObject({ state: "on_hold", waitingOn: "external" });
+    expect(await hold(t, id, { actor: A, claimSeq })).toMatchObject({
+      category: "waiting",
+      state: "on_hold",
+    });
+    const current4 = await detail(t, id);
+    expect(current4.ticket).toMatchObject({
+      state: "on_hold",
+      waitingOn: "external",
+    });
   });
 
   test("requestInput names only fields the queue declares: an unknown one is UNKNOWN_FIELD and nothing changes", async () => {
@@ -296,10 +538,16 @@ describe("requestInput", () => {
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
 
-    await expectCode(askRaw(t, { ticketId: id, actor: A, claimSeq, fields: ["note", "nope"] }), "UNKNOWN_FIELD");
+    await expectCode(
+      askRaw(t, { actor: A, claimSeq, fields: ["note", "nope"], ticketId: id }),
+      "UNKNOWN_FIELD",
+    );
 
     const after = await detail(t, id);
-    expect(after.ticket).toMatchObject({ category: "started", messageCount: 0 });
+    expect(after.ticket).toMatchObject({
+      category: "started",
+      messageCount: 0,
+    });
     expect(after.messages).toEqual([]);
   });
 
@@ -308,43 +556,82 @@ describe("requestInput", () => {
     const id = await openAgent(t);
     const first = await take(t, id, A);
     const ask = (actor: Party, claimSeq: number) =>
-      t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor, claimSeq, body: "Which?" }));
+      t.run((ctx) =>
+        lab.requestInput(ctx, {
+          actor,
+          body: "Which?",
+          claimSeq,
+          queue: "agent",
+          ticketId: id,
+        }),
+      );
 
     await expectCode(ask(B, first), "NOT_HOLDER");
-    await t.run((ctx) => lab.release(ctx, { ticketId: id, actor: A, claimSeq: first }));
+    await t.run((ctx) =>
+      lab.release(ctx, { actor: A, claimSeq: first, ticketId: id }),
+    );
     const second = await take(t, id, A);
     expect(second).toBeGreaterThan(first);
     await expectCode(ask(A, first), "CLAIM_LOST");
     await expectCode(ask(B, second), "NOT_HOLDER");
 
     const after = await detail(t, id);
-    expect(after.ticket).toMatchObject({ category: "started", assigneeRef: A.ref, messageCount: 0 });
+    expect(after.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      category: "started",
+      messageCount: 0,
+    });
   });
 
   test("requestInput with the thread one message under the cap works and at the cap fails with MESSAGE_LIMIT", async () => {
     const t = await readyWith(chat);
-    const openTalk = () => t.run((ctx) => chat.open(ctx, { queue: "talk", actor: REQ, title: "capped" }));
+    const openTalk = () =>
+      t.run((ctx) =>
+        chat.open(ctx, { actor: REQ, queue: "talk", title: "capped" }),
+      );
     const claimed = async (ticketId: string) => await take(t, ticketId, A);
 
     const under = await openTalk();
     const underSeq = await claimed(under);
-    await say(t, under, A, "one");
-    await say(t, under, A, "two");
-    const asked = await t.run((ctx) => chat.requestInput(ctx, { queue: "talk", ticketId: under, actor: A, claimSeq: underSeq, body: "ask", fields: ["note"] }));
+    await say(t, under, { actor: A, body: "one" });
+    await say(t, under, { actor: A, body: "two" });
+    const asked = await t.run((ctx) =>
+      chat.requestInput(ctx, {
+        actor: A,
+        body: "ask",
+        claimSeq: underSeq,
+        fields: ["note"],
+        queue: "talk",
+        ticketId: under,
+      }),
+    );
     expect(asked.category).toBe("waiting");
-    expect((await detail(t, under)).ticket.messageCount).toBe(3);
+    const current = await detail(t, under);
+    expect(current.ticket.messageCount).toBe(3);
 
     await drain(t, MINUTE);
     const full = await openTalk();
     const fullSeq = await claimed(full);
-    await say(t, full, A, "one");
-    await say(t, full, A, "two");
-    await say(t, full, A, "three");
+    await say(t, full, { actor: A, body: "one" });
+    await say(t, full, { actor: A, body: "two" });
+    await say(t, full, { actor: A, body: "three" });
     await expectCode(
-      t.run((ctx) => chat.requestInput(ctx, { queue: "talk", ticketId: full, actor: A, claimSeq: fullSeq, body: "ask" })),
+      t.run((ctx) =>
+        chat.requestInput(ctx, {
+          actor: A,
+          body: "ask",
+          claimSeq: fullSeq,
+          queue: "talk",
+          ticketId: full,
+        }),
+      ),
       "MESSAGE_LIMIT",
     );
-    expect((await detail(t, full)).ticket).toMatchObject({ category: "started", messageCount: 3 });
+    const current2 = await detail(t, full);
+    expect(current2.ticket).toMatchObject({
+      category: "started",
+      messageCount: 3,
+    });
   });
 });
 
@@ -353,31 +640,56 @@ describe("reply from the requester", () => {
     const t = await ready();
     const id = await openAgent(t, { amount: 49, note: "keep" });
     const claimSeq = await take(t, id, A);
-    const firstLease = must((await detail(t, id)).leaseExpiresAt, "first lease");
+    const current = await detail(t, id);
+    const firstLease = must(current.leaseExpiresAt, "first lease");
     await drain(t, MINUTE);
     await t.run((ctx) =>
-      lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Which currency?", fields: ["currency"] }),
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which currency?",
+        claimSeq,
+        fields: ["currency"],
+        queue: "agent",
+        ticketId: id,
+      }),
     );
     await drain(t, MINUTE);
 
     const result = await t.run((ctx) =>
-      lab.reply(ctx, { queue: "agent", ticketId: id, actor: REQ, body: "EUR please", fields: { currency: "EUR", amount: 50 } }),
+      lab.reply(ctx, {
+        actor: REQ,
+        body: "EUR please",
+        fields: { amount: 50, currency: "EUR" },
+        queue: "agent",
+        ticketId: id,
+      }),
     );
-    expect(result).toMatchObject({ ok: true, resumed: true, duplicate: false });
+    expect(result).toMatchObject({ duplicate: false, ok: true, resumed: true });
 
     const after = await detail(t, id);
     expect(after.ticket).toMatchObject({
-      state: "working",
-      category: "started",
       assigneeRef: A.ref,
+      category: "started",
       claimSeq,
       fields: { amount: 50, currency: "EUR", note: "keep" },
+      state: "working",
     });
     expect(after.ticket.waitingOn).toBeUndefined();
-    expect(after.leaseExpiresAt).toBe((await lastTransitionAt(t, id)) + 5 * MINUTE);
+    expect(after.leaseExpiresAt).toBe(
+      (await lastTransitionAt(t, id)) + 5 * MINUTE,
+    );
     expect(after.leaseExpiresAt).toBeGreaterThan(firstLease);
-    expect(after.messages.at(-1)).toMatchObject({ authorRef: REQ.ref, body: "EUR please", data: { currency: "EUR", amount: 50 } });
-    expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "input_requested", "input_provided"]);
+    expect(after.messages.at(-1)).toMatchObject({
+      authorRef: REQ.ref,
+      body: "EUR please",
+      data: { amount: 50, currency: "EUR" },
+    });
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "input_requested",
+      "input_provided",
+    ]);
     expect(await eventTypes(t, id)).toContain("input_provided");
   });
 
@@ -386,41 +698,110 @@ describe("reply from the requester", () => {
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
     await drain(t, 2 * MINUTE);
-    await t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Which?" }));
-    await say(t, id, REQ, "this one");
+    await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which?",
+        claimSeq,
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
+    await say(t, id, { actor: REQ, body: "this one" });
 
     await drain(t, 3 * MINUTE + 1000);
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "started", assigneeRef: A.ref, leaseExpiryCount: 0 });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      category: "started",
+      leaseExpiryCount: 0,
+    });
 
     await drain(t, 3 * MINUTE);
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "unstarted", leaseExpiryCount: 1 });
-    expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "input_requested", "input_provided", "lease_expired"]);
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      category: "unstarted",
+      leaseExpiryCount: 1,
+    });
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "input_requested",
+      "input_provided",
+      "lease_expired",
+    ]);
   });
 
   test("the holder's claimSeq still works after the requester answers", async () => {
     const t = await ready();
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
-    await t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Which?" }));
-    await say(t, id, REQ, "answer");
+    await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which?",
+        claimSeq,
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
+    await say(t, id, { actor: REQ, body: "answer" });
 
-    const done = await t.run((ctx) => lab.resolve(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, resolution: "completed", result: { ok: true } }));
-    expect(done).toMatchObject({ state: "resolved", category: "done" });
+    const done = await t.run((ctx) =>
+      lab.resolve(ctx, {
+        actor: A,
+        claimSeq,
+        queue: "agent",
+        resolution: "completed",
+        result: { ok: true },
+        ticketId: id,
+      }),
+    );
+    expect(done).toMatchObject({ category: "done", state: "resolved" });
   });
 
   test("null in a reply clears an optional field and a required field refuses null", async () => {
     const t = await ready();
     const id = await openAgent(t, { amount: 3, note: "old" });
     const claimSeq = await take(t, id, A);
-    await t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Still true?", fields: ["note"] }));
+    await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Still true?",
+        claimSeq,
+        fields: ["note"],
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
 
     await expectCode(
-      t.run((ctx) => lab.reply(ctx, { queue: "agent", ticketId: id, actor: REQ, body: "no amount", fields: { amount: null } })),
+      t.run((ctx) =>
+        lab.reply(ctx, {
+          actor: REQ,
+          body: "no amount",
+          fields: { amount: null },
+          queue: "agent",
+          ticketId: id,
+        }),
+      ),
       "MISSING_FIELD",
     );
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", fields: { amount: 3, note: "old" } });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      category: "waiting",
+      fields: { amount: 3, note: "old" },
+    });
 
-    await t.run((ctx) => lab.reply(ctx, { queue: "agent", ticketId: id, actor: REQ, body: "drop the note", fields: { note: null } }));
+    await t.run((ctx) =>
+      lab.reply(ctx, {
+        actor: REQ,
+        body: "drop the note",
+        fields: { note: null },
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
     const after = await detail(t, id);
     expect(after.ticket.category).toBe("started");
     expect(after.ticket.fields).toEqual({ amount: 3 });
@@ -430,8 +811,17 @@ describe("reply from the requester", () => {
     const t = await ready();
     const id = await openAgent(t, { amount: 3 });
     const claimSeq = await take(t, id, A);
-    await t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Details?" }));
-    const attempt = (fields: Record<string, Scalar>) => replyRaw(t, { ticketId: id, actor: REQ, body: "here", fields });
+    await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Details?",
+        claimSeq,
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
+    const attempt = (fields: Record<string, Scalar>) =>
+      replyRaw(t, { actor: REQ, body: "here", fields, ticketId: id });
 
     await expectCode(attempt({ amount: "lots" }), "INVALID_FIELD");
     await expectCode(attempt({ urgent: "yes" }), "INVALID_FIELD");
@@ -439,7 +829,12 @@ describe("reply from the requester", () => {
     await expectCode(attempt({ nope: 1 }), "UNKNOWN_FIELD");
 
     const after = await detail(t, id);
-    expect(after.ticket).toMatchObject({ category: "waiting", waitingOn: "requester", messageCount: 1, fields: { amount: 3 } });
+    expect(after.ticket).toMatchObject({
+      category: "waiting",
+      fields: { amount: 3 },
+      messageCount: 1,
+      waitingOn: "requester",
+    });
     expect(after.messages.map((m) => m.kind)).toEqual(["input_request"]);
   });
 });
@@ -449,53 +844,138 @@ describe("replies that only add a message", () => {
     const t = await ready();
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
-    await t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Which?" }));
+    await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which?",
+        claimSeq,
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
 
-    expect(await say(t, id, B, "I can see it too")).toMatchObject({ resumed: false, duplicate: false });
-    expect(await say(t, id, A, "still waiting")).toMatchObject({ resumed: false });
+    expect(
+      await say(t, id, { actor: B, body: "I can see it too" }),
+    ).toMatchObject({
+      duplicate: false,
+      resumed: false,
+    });
+    expect(await say(t, id, { actor: A, body: "still waiting" })).toMatchObject(
+      {
+        resumed: false,
+      },
+    );
     const after = await detail(t, id);
-    expect(after.ticket).toMatchObject({ category: "waiting", waitingOn: "requester", messageCount: 3 });
-    expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "input_requested"]);
+    expect(after.ticket).toMatchObject({
+      category: "waiting",
+      messageCount: 3,
+      waitingOn: "requester",
+    });
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "input_requested",
+    ]);
   });
 
   test("supplying fields as anyone but the requester answering is FIELDS_NOT_ACCEPTED and writes nothing", async () => {
     const t = await ready();
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
-    await t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Which?" }));
+    await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which?",
+        claimSeq,
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
 
     await expectCode(
-      t.run((ctx) => lab.reply(ctx, { queue: "agent", ticketId: id, actor: B, body: "I know", fields: { note: "from B" } })),
+      t.run((ctx) =>
+        lab.reply(ctx, {
+          actor: B,
+          body: "I know",
+          fields: { note: "from B" },
+          queue: "agent",
+          ticketId: id,
+        }),
+      ),
       "FIELDS_NOT_ACCEPTED",
     );
     const after = await detail(t, id);
-    expect(after.ticket).toMatchObject({ category: "waiting", waitingOn: "requester", fields: { amount: 1 }, messageCount: 1 });
+    expect(after.ticket).toMatchObject({
+      category: "waiting",
+      fields: { amount: 1 },
+      messageCount: 1,
+      waitingOn: "requester",
+    });
 
     const running = await openAgent(t);
     await take(t, running, A);
     await expectCode(
-      t.run((ctx) => lab.reply(ctx, { queue: "agent", ticketId: running, actor: REQ, body: "not waiting", fields: { note: "late" } })),
+      t.run((ctx) =>
+        lab.reply(ctx, {
+          actor: REQ,
+          body: "not waiting",
+          fields: { note: "late" },
+          queue: "agent",
+          ticketId: running,
+        }),
+      ),
       "FIELDS_NOT_ACCEPTED",
     );
     const untouched = await detail(t, running);
-    expect(untouched.ticket).toMatchObject({ category: "started", fields: { amount: 1 }, messageCount: 0 });
+    expect(untouched.ticket).toMatchObject({
+      category: "started",
+      fields: { amount: 1 },
+      messageCount: 0,
+    });
   });
 
   test("the requester replying when the ticket is not waiting on them only adds a message", async () => {
     const t = await ready();
     const id = await openPeople(t);
-    expect(await say(t, id, REQ, "while unstarted")).toMatchObject({ resumed: false });
-    expect((await detail(t, id)).ticket.category).toBe("unstarted");
+    expect(
+      await say(t, id, { actor: REQ, body: "while unstarted" }),
+    ).toMatchObject({
+      resumed: false,
+    });
+    const current = await detail(t, id);
+    expect(current.ticket.category).toBe("unstarted");
 
     const claimSeq = await take(t, id, A);
-    expect(await say(t, id, REQ, "while started")).toMatchObject({ resumed: false });
-    expect((await detail(t, id)).ticket.category).toBe("started");
+    expect(
+      await say(t, id, { actor: REQ, body: "while started" }),
+    ).toMatchObject({
+      resumed: false,
+    });
+    const current2 = await detail(t, id);
+    expect(current2.ticket.category).toBe("started");
 
-    await hold(t, id, A, claimSeq);
-    expect(await say(t, id, REQ, "while waiting on something outside")).toMatchObject({ resumed: false });
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", waitingOn: "external" });
+    await hold(t, id, { actor: A, claimSeq });
+    expect(
+      await say(t, id, {
+        actor: REQ,
+        body: "while waiting on something outside",
+      }),
+    ).toMatchObject({ resumed: false });
+    const current3 = await detail(t, id);
+    expect(current3.ticket).toMatchObject({
+      category: "waiting",
+      waitingOn: "external",
+    });
 
-    await expectCode(replyRaw(t, { ticketId: id, actor: REQ, body: "with fields", fields: { note: "x" } }), "FIELDS_NOT_ACCEPTED");
+    await expectCode(
+      replyRaw(t, {
+        actor: REQ,
+        body: "with fields",
+        fields: { note: "x" },
+        ticketId: id,
+      }),
+      "FIELDS_NOT_ACCEPTED",
+    );
   });
 
   test("the requester replying while the ticket waits on blockers only adds a message", async () => {
@@ -503,37 +983,76 @@ describe("replies that only add a message", () => {
     const blocker = await openPeople(t);
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
-    await hold(t, id, A, claimSeq, { blockers: [blocker] });
+    await hold(t, id, { actor: A, claimSeq, extra: { blockers: [blocker] } });
 
-    expect(await say(t, id, REQ, "any news?")).toMatchObject({ resumed: false });
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", waitingOn: "blockers", openBlockers: 1 });
+    expect(await say(t, id, { actor: REQ, body: "any news?" })).toMatchObject({
+      resumed: false,
+    });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      category: "waiting",
+      openBlockers: 1,
+      waitingOn: "blockers",
+    });
   });
 
   test("a reply on a resolved ticket that is not sealed adds a message and does not reopen it", async () => {
     const t = await ready();
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
-    await t.run((ctx) => lab.resolve(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, resolution: "completed", result: { ok: true } }));
+    await t.run((ctx) =>
+      lab.resolve(ctx, {
+        actor: A,
+        claimSeq,
+        queue: "agent",
+        resolution: "completed",
+        result: { ok: true },
+        ticketId: id,
+      }),
+    );
 
-    expect(await say(t, id, REQ, "thank you")).toMatchObject({ resumed: false, duplicate: false });
+    expect(await say(t, id, { actor: REQ, body: "thank you" })).toMatchObject({
+      duplicate: false,
+      resumed: false,
+    });
     const after = await detail(t, id);
-    expect(after.ticket).toMatchObject({ category: "done", resolution: "completed", messageCount: 1 });
+    expect(after.ticket).toMatchObject({
+      category: "done",
+      messageCount: 1,
+      resolution: "completed",
+    });
     expect(after.ticket.closedAt).toBeUndefined();
     expect(after.messages.map((m) => m.body)).toEqual(["thank you"]);
-    expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "resolved"]);
-    await expectCode(replyRaw(t, { ticketId: id, actor: REQ, body: "and more", fields: { note: "x" } }), "FIELDS_NOT_ACCEPTED");
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "resolved",
+    ]);
+    await expectCode(
+      replyRaw(t, {
+        actor: REQ,
+        body: "and more",
+        fields: { note: "x" },
+        ticketId: id,
+      }),
+      "FIELDS_NOT_ACCEPTED",
+    );
   });
 
   test("a reply on a sealed ticket is SEALED", async () => {
     const t = await ready();
     const id = await openSealed(t);
-    expect((await detail(t, id)).ticket.closedAt).toBeDefined();
+    const current = await detail(t, id);
+    expect(current.ticket.closedAt).toBeDefined();
 
     await expectCode(
-      t.run((ctx) => lab.reply(ctx, { ticketId: id, actor: REQ, body: "too late" })),
+      t.run((ctx) =>
+        lab.reply(ctx, { actor: REQ, body: "too late", ticketId: id }),
+      ),
       "SEALED",
     );
-    expect((await detail(t, id)).ticket.messageCount).toBe(0);
+    const current2 = await detail(t, id);
+    expect(current2.ticket.messageCount).toBe(0);
   });
 });
 
@@ -542,131 +1061,308 @@ describe("reply idempotency", () => {
     const t = await ready();
     const id = await openAgent(t);
     await take(t, id, A);
-    const send = () => t.run(async (ctx) => accepted(await lab.reply(ctx, { ticketId: id, actor: A, body: "once", idempotencyKey: "k1" })));
+    const send = () =>
+      t.run(async (ctx) =>
+        accepted(
+          await lab.reply(ctx, {
+            actor: A,
+            body: "once",
+            idempotencyKey: "k1",
+            ticketId: id,
+          }),
+        ),
+      );
 
     const first = await send();
-    const before = (await history(t, id)).length;
+    const rows = await history(t, id);
+    const before = rows.length;
     const second = await send();
 
     expect(first.duplicate).toBe(false);
-    expect(second).toEqual({ ok: true, messageId: first.messageId, resumed: false, duplicate: true });
-    expect((await thread(t, id)).map((m) => m.body)).toEqual(["once"]);
-    expect((await detail(t, id)).ticket.messageCount).toBe(1);
-    expect((await history(t, id)).length).toBe(before);
+    expect(second).toEqual({
+      duplicate: true,
+      messageId: first.messageId,
+      ok: true,
+      resumed: false,
+    });
+    const messages = await thread(t, id);
+    expect(messages.map((m) => m.body)).toEqual(["once"]);
+    const current = await detail(t, id);
+    expect(current.ticket.messageCount).toBe(1);
+    const rows2 = await history(t, id);
+    expect(rows2.length).toBe(before);
   });
 
   test("repeating the answering reply does not resume or write a second time", async () => {
     const t = await ready();
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
-    await t.run((ctx) => lab.requestInput(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, body: "Which?", fields: ["note"] }));
+    await t.run((ctx) =>
+      lab.requestInput(ctx, {
+        actor: A,
+        body: "Which?",
+        claimSeq,
+        fields: ["note"],
+        queue: "agent",
+        ticketId: id,
+      }),
+    );
     const answer = () =>
-      t.run(async (ctx) => accepted(await lab.reply(ctx, { queue: "agent", ticketId: id, actor: REQ, body: "this", fields: { note: "n" }, idempotencyKey: "ans" })));
+      t.run(async (ctx) =>
+        accepted(
+          await lab.reply(ctx, {
+            actor: REQ,
+            body: "this",
+            fields: { note: "n" },
+            idempotencyKey: "ans",
+            queue: "agent",
+            ticketId: id,
+          }),
+        ),
+      );
 
     const first = await answer();
     const second = await answer();
 
-    expect(first).toMatchObject({ resumed: true, duplicate: false });
-    expect(second).toEqual({ ok: true, messageId: first.messageId, resumed: false, duplicate: true });
-    expect((await historyTypes(t, id)).filter((type) => type === "input_provided")).toHaveLength(1);
-    expect((await detail(t, id)).ticket.messageCount).toBe(2);
+    expect(first).toMatchObject({ duplicate: false, resumed: true });
+    expect(second).toEqual({
+      duplicate: true,
+      messageId: first.messageId,
+      ok: true,
+      resumed: false,
+    });
+    const types = await historyTypes(t, id);
+    expect(types.filter((type) => type === "input_provided")).toHaveLength(1);
+    const current = await detail(t, id);
+    expect(current.ticket.messageCount).toBe(2);
   });
 });
 
 describe("message cap, rate limit and body size", () => {
   test("at maxMessages the reply returns MESSAGE_LIMIT and escalates, and a second refused reply does not escalate again", async () => {
     const t = await readyWith(chat);
-    const id = await t.run((ctx) => chat.open(ctx, { queue: "talk", actor: REQ, title: "chatty" }));
-    await say(t, id, A, "one");
-    await say(t, id, A, "two");
-    await say(t, id, A, "three");
-    expect((await detail(t, id)).ticket).toMatchObject({ queue: "talk", messageCount: 3 });
+    const id = await t.run((ctx) =>
+      chat.open(ctx, { actor: REQ, queue: "talk", title: "chatty" }),
+    );
+    await say(t, id, { actor: A, body: "one" });
+    await say(t, id, { actor: A, body: "two" });
+    await say(t, id, { actor: A, body: "three" });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      messageCount: 3,
+      queue: "talk",
+    });
 
-    const refused = await t.run((ctx) => chat.reply(ctx, { ticketId: id, actor: A, body: "four" }));
-    expect(refused).toEqual({ ok: false, reason: "MESSAGE_LIMIT", escalated: true });
+    const refused = await t.run((ctx) =>
+      chat.reply(ctx, { actor: A, body: "four", ticketId: id }),
+    );
+    expect(refused).toEqual({
+      escalated: true,
+      ok: false,
+      reason: "MESSAGE_LIMIT",
+    });
 
     const escalated = await detail(t, id);
-    expect(escalated.ticket).toMatchObject({ queue: "humans", state: "new", category: "unstarted", priority: 1, messageCount: 3 });
+    expect(escalated.ticket).toMatchObject({
+      category: "unstarted",
+      messageCount: 3,
+      priority: 1,
+      queue: "humans",
+      state: "new",
+    });
     expect(escalated.ticket.escalatedAt).toBeDefined();
-    expect(escalated.messages.map((m) => m.body)).toEqual(["one", "two", "three"]);
+    expect(escalated.messages.map((m) => m.body)).toEqual([
+      "one",
+      "two",
+      "three",
+    ]);
     const trail = await history(t, id);
-    expect(trail.at(-1)).toMatchObject({ type: "escalated", actorRef: SYSTEM_PARTY.ref, fromQueue: "talk", toQueue: "humans", reason: "message limit of 3 reached" });
+    expect(trail.at(-1)).toMatchObject({
+      actorRef: SYSTEM_PARTY.ref,
+      fromQueue: "talk",
+      reason: "message limit of 3 reached",
+      toQueue: "humans",
+      type: "escalated",
+    });
 
-    const again = await t.run((ctx) => chat.reply(ctx, { ticketId: id, actor: B, body: "five" }));
-    expect(again).toEqual({ ok: false, reason: "MESSAGE_LIMIT", escalated: false });
-    expect(await historyTypes(t, id)).toEqual(["opened", "escalated", "guardrail_tripped"]);
-    expect((await detail(t, id)).ticket.priority).toBe(1);
-    expect(await eventTypes(t, id)).toEqual(["opened", "escalated", "guardrail_tripped"]);
+    const again = await t.run((ctx) =>
+      chat.reply(ctx, { actor: B, body: "five", ticketId: id }),
+    );
+    expect(again).toEqual({
+      escalated: false,
+      ok: false,
+      reason: "MESSAGE_LIMIT",
+    });
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "escalated",
+      "guardrail_tripped",
+    ]);
+    const current2 = await detail(t, id);
+    expect(current2.ticket.priority).toBe(1);
+    expect(await eventTypes(t, id)).toEqual([
+      "opened",
+      "escalated",
+      "guardrail_tripped",
+    ]);
   });
 
   test("a queue with no escalation target refuses the reply at the cap and the ticket stays put", async () => {
     const t = await readyWith(chat);
-    const id = await t.run((ctx) => chat.open(ctx, { queue: "solo", actor: REQ, title: "no escape" }));
-    expect(await say(t, id, A, "one")).toMatchObject({ resumed: false });
-    expect(await say(t, id, A, "two")).toMatchObject({ resumed: false });
+    const id = await t.run((ctx) =>
+      chat.open(ctx, { actor: REQ, queue: "solo", title: "no escape" }),
+    );
+    expect(await say(t, id, { actor: A, body: "one" })).toMatchObject({
+      resumed: false,
+    });
+    expect(await say(t, id, { actor: A, body: "two" })).toMatchObject({
+      resumed: false,
+    });
 
-    const refused = await t.run((ctx) => chat.reply(ctx, { ticketId: id, actor: A, body: "three" }));
-    expect(refused).toEqual({ ok: false, reason: "MESSAGE_LIMIT", escalated: false });
-    expect((await detail(t, id)).ticket).toMatchObject({ queue: "solo", category: "unstarted", messageCount: 2 });
+    const refused = await t.run((ctx) =>
+      chat.reply(ctx, { actor: A, body: "three", ticketId: id }),
+    );
+    expect(refused).toEqual({
+      escalated: false,
+      ok: false,
+      reason: "MESSAGE_LIMIT",
+    });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      category: "unstarted",
+      messageCount: 2,
+      queue: "solo",
+    });
     expect(await historyTypes(t, id)).toEqual(["opened", "guardrail_tripped"]);
   });
 
   test("a refused reply on a resolved ticket does not escalate it", async () => {
     const t = await readyWith(chat);
-    const id = await t.run((ctx) => chat.open(ctx, { queue: "talk", actor: REQ, title: "done and capped" }));
+    const id = await t.run((ctx) =>
+      chat.open(ctx, { actor: REQ, queue: "talk", title: "done and capped" }),
+    );
     const claimSeq = await take(t, id, A);
-    await say(t, id, A, "one");
-    await say(t, id, A, "two");
-    await say(t, id, A, "three");
-    await t.run((ctx) => chat.resolve(ctx, { queue: "talk", ticketId: id, actor: A, claimSeq, resolution: "completed" }));
+    await say(t, id, { actor: A, body: "one" });
+    await say(t, id, { actor: A, body: "two" });
+    await say(t, id, { actor: A, body: "three" });
+    await t.run((ctx) =>
+      chat.resolve(ctx, {
+        actor: A,
+        claimSeq,
+        queue: "talk",
+        resolution: "completed",
+        ticketId: id,
+      }),
+    );
 
-    const refused = await t.run((ctx) => chat.reply(ctx, { ticketId: id, actor: REQ, body: "thanks" }));
-    expect(refused).toEqual({ ok: false, reason: "MESSAGE_LIMIT", escalated: false });
-    expect((await detail(t, id)).ticket).toMatchObject({ queue: "talk", category: "done" });
+    const refused = await t.run((ctx) =>
+      chat.reply(ctx, { actor: REQ, body: "thanks", ticketId: id }),
+    );
+    expect(refused).toEqual({
+      escalated: false,
+      ok: false,
+      reason: "MESSAGE_LIMIT",
+    });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      category: "done",
+      queue: "talk",
+    });
   });
 
   test("a party over messagesPerMinute gets RATE_LIMITED with a retry time, others are not affected and the limit refills", async () => {
     const t = await readyWith(chat);
-    const id = await t.run((ctx) => chat.open(ctx, { queue: "plain", actor: REQ, title: "rate" }));
-    for (const body of ["m1", "m2", "m3", "m4", "m5"]) await say(t, id, A, body);
+    const id = await t.run((ctx) =>
+      chat.open(ctx, { actor: REQ, queue: "plain", title: "rate" }),
+    );
+    for (const body of ["m1", "m2", "m3", "m4", "m5"])
+      await say(t, id, { actor: A, body });
 
-    const error = await caught(say(t, id, A, "m6"));
+    const error = await caught(say(t, id, { actor: A, body: "m6" }));
     expect(isTicketsError(error, "RATE_LIMITED")).toBe(true);
     expect(retryAtOf(error)).toBeGreaterThan(Date.now());
     expect(retryAtOf(error)).toBeLessThanOrEqual(Date.now() + MINUTE);
-    expect((await detail(t, id)).ticket.messageCount).toBe(5);
+    const current = await detail(t, id);
+    expect(current.ticket.messageCount).toBe(5);
 
-    expect(await say(t, id, B, "from b")).toMatchObject({ duplicate: false });
+    expect(await say(t, id, { actor: B, body: "from b" })).toMatchObject({
+      duplicate: false,
+    });
 
     await drain(t, MINUTE);
-    expect(await say(t, id, A, "m7")).toMatchObject({ duplicate: false });
+    expect(await say(t, id, { actor: A, body: "m7" })).toMatchObject({
+      duplicate: false,
+    });
   });
 
   test("a retried idempotent reply at the rate limit returns the first message instead of RATE_LIMITED", async () => {
     const t = await readyWith(chat);
-    const id = await t.run((ctx) => chat.open(ctx, { queue: "plain", actor: REQ, title: "retry" }));
-    const keyed = () => t.run(async (ctx) => accepted(await chat.reply(ctx, { ticketId: id, actor: A, body: "last", idempotencyKey: "last" })));
-    for (const body of ["m1", "m2", "m3", "m4"]) await say(t, id, A, body);
+    const id = await t.run((ctx) =>
+      chat.open(ctx, { actor: REQ, queue: "plain", title: "retry" }),
+    );
+    const keyed = () =>
+      t.run(async (ctx) =>
+        accepted(
+          await chat.reply(ctx, {
+            actor: A,
+            body: "last",
+            idempotencyKey: "last",
+            ticketId: id,
+          }),
+        ),
+      );
+    for (const body of ["m1", "m2", "m3", "m4"])
+      await say(t, id, { actor: A, body });
     const first = await keyed();
 
-    await expectCode(say(t, id, A, "m6"), "RATE_LIMITED");
-    expect(await keyed()).toEqual({ ok: true, messageId: first.messageId, resumed: false, duplicate: true });
+    await expectCode(say(t, id, { actor: A, body: "m6" }), "RATE_LIMITED");
+    expect(await keyed()).toEqual({
+      duplicate: true,
+      messageId: first.messageId,
+      ok: true,
+      resumed: false,
+    });
   });
 
   test("a reply body at maxBodyChars is accepted and one character more is TOO_LONG", async () => {
     const t = await readyWith(chat);
-    const id = await t.run((ctx) => chat.open(ctx, { queue: "plain", actor: REQ, title: "long" }));
+    const id = await t.run((ctx) =>
+      chat.open(ctx, { actor: REQ, queue: "plain", title: "long" }),
+    );
     const claimSeq = await take(t, id, A);
 
-    await say(t, id, A, "x".repeat(10));
-    await expectCode(say(t, id, A, "x".repeat(11)), "TOO_LONG");
+    await say(t, id, { actor: A, body: "x".repeat(10) });
     await expectCode(
-      t.run((ctx) => chat.requestInput(ctx, { queue: "plain", ticketId: id, actor: A, claimSeq, body: "y".repeat(11) })),
+      say(t, id, { actor: A, body: "x".repeat(11) }),
       "TOO_LONG",
     );
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "started", messageCount: 1 });
+    await expectCode(
+      t.run((ctx) =>
+        chat.requestInput(ctx, {
+          actor: A,
+          body: "y".repeat(11),
+          claimSeq,
+          queue: "plain",
+          ticketId: id,
+        }),
+      ),
+      "TOO_LONG",
+    );
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      category: "started",
+      messageCount: 1,
+    });
 
-    const asked = await t.run((ctx) => chat.requestInput(ctx, { queue: "plain", ticketId: id, actor: A, claimSeq, body: "y".repeat(10) }));
+    const asked = await t.run((ctx) =>
+      chat.requestInput(ctx, {
+        actor: A,
+        body: "y".repeat(10),
+        claimSeq,
+        queue: "plain",
+        ticketId: id,
+      }),
+    );
     expect(asked.category).toBe("waiting");
   });
 });
@@ -677,32 +1373,73 @@ describe("blockers: counter, claim-next and events", () => {
     const b1 = await openProj(t, "b1");
     const b2 = await openProj(t, "b2");
     const b3 = await openProj(t, "b3");
-    const dependent = await openProj(t, "dependent", { blockedBy: [b1, b2, b3] });
+    const dependent = await openProj(t, "dependent", {
+      blockedBy: [b1, b2, b3],
+    });
     const free = await openProj(t, "free");
-    expect((await detail(t, dependent)).ticket).toMatchObject({ category: "unstarted", openBlockers: 3 });
+    const current = await detail(t, dependent);
+    expect(current.ticket).toMatchObject({
+      category: "unstarted",
+      openBlockers: 3,
+    });
 
     const s1 = await take(t, b1, A);
     const s2 = await take(t, b2, B);
     const s3 = await take(t, b3, C);
-    const next = () => t.run((ctx) => lab.claim(ctx, { actor: HUMAN, queue: "proj" }));
-    const direct = () => t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: dependent }));
+    const next = () =>
+      t.run((ctx) => lab.claim(ctx, { actor: HUMAN, queue: "proj" }));
+    const direct = () =>
+      t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: dependent }));
 
     expect(await next()).toMatchObject({ ok: true, ticketId: free });
     expect(await next()).toEqual({ ok: false, reason: "EMPTY" });
-    expect(await direct()).toEqual({ ok: false, reason: "BLOCKED", ticketId: dependent });
+    expect(await direct()).toEqual({
+      ok: false,
+      reason: "BLOCKED",
+      ticketId: dependent,
+    });
 
-    await t.run((ctx) => lab.resolve(ctx, { ticketId: b1, actor: A, claimSeq: s1, resolution: "completed" }));
+    await t.run((ctx) =>
+      lab.resolve(ctx, {
+        actor: A,
+        claimSeq: s1,
+        resolution: "completed",
+        ticketId: b1,
+      }),
+    );
     expect(await counter(t, dependent)).toBe(2);
     expect(await next()).toEqual({ ok: false, reason: "EMPTY" });
 
-    await t.run((ctx) => lab.resolve(ctx, { ticketId: b2, actor: B, claimSeq: s2, resolution: "completed" }));
+    await t.run((ctx) =>
+      lab.resolve(ctx, {
+        actor: B,
+        claimSeq: s2,
+        resolution: "completed",
+        ticketId: b2,
+      }),
+    );
     expect(await counter(t, dependent)).toBe(1);
     expect(await next()).toEqual({ ok: false, reason: "EMPTY" });
-    expect(await direct()).toEqual({ ok: false, reason: "BLOCKED", ticketId: dependent });
+    expect(await direct()).toEqual({
+      ok: false,
+      reason: "BLOCKED",
+      ticketId: dependent,
+    });
     expect(await eventTypes(t, dependent)).toEqual(["opened"]);
 
-    await t.run((ctx) => lab.resolve(ctx, { ticketId: b3, actor: C, claimSeq: s3, resolution: "completed" }));
-    expect((await detail(t, dependent)).ticket).toMatchObject({ category: "unstarted", openBlockers: 0 });
+    await t.run((ctx) =>
+      lab.resolve(ctx, {
+        actor: C,
+        claimSeq: s3,
+        resolution: "completed",
+        ticketId: b3,
+      }),
+    );
+    const current2 = await detail(t, dependent);
+    expect(current2.ticket).toMatchObject({
+      category: "unstarted",
+      openBlockers: 0,
+    });
     expect(await next()).toMatchObject({ ok: true, ticketId: dependent });
   });
 
@@ -717,20 +1454,39 @@ describe("blockers: counter, claim-next and events", () => {
     await complete(t, b2);
 
     expect(await eventTypes(t, dependent)).toEqual(["opened", "unblocked"]);
-    const unblocked = (await events(t)).find((row) => row.ticketId === dependent && row.type === "unblocked");
-    expect(unblocked).toMatchObject({ blocked: false, category: "unstarted", actorRef: SYSTEM_PARTY.ref });
+    const sent = await events(t);
+    const unblocked = sent.find(
+      (row) => row.ticketId === dependent && row.type === "unblocked",
+    );
+    expect(unblocked).toMatchObject({
+      actorRef: SYSTEM_PARTY.ref,
+      blocked: false,
+      category: "unstarted",
+    });
     expect(await historyTypes(t, dependent)).toEqual(["opened", "unblocked"]);
   });
 
   test("a dependent in the backlog gets unblocked at zero and stays in the backlog", async () => {
     const t = await ready();
     const blocker = await openProj(t, "blocker");
-    const dependent = await openProj(t, "planned", { to: "backlog", blockedBy: [blocker] });
-    expect((await detail(t, dependent)).ticket).toMatchObject({ category: "backlog", openBlockers: 1 });
+    const dependent = await openProj(t, "planned", {
+      blockedBy: [blocker],
+      to: "backlog",
+    });
+    const current = await detail(t, dependent);
+    expect(current.ticket).toMatchObject({
+      category: "backlog",
+      openBlockers: 1,
+    });
 
     await complete(t, blocker);
 
-    expect((await detail(t, dependent)).ticket).toMatchObject({ category: "backlog", state: "backlog", openBlockers: 0 });
+    const current2 = await detail(t, dependent);
+    expect(current2.ticket).toMatchObject({
+      category: "backlog",
+      openBlockers: 0,
+      state: "backlog",
+    });
     expect(await eventTypes(t, dependent)).toEqual(["opened", "unblocked"]);
   });
 
@@ -740,16 +1496,28 @@ describe("blockers: counter, claim-next and events", () => {
     const pending = await openProj(t, "pending");
     await complete(t, finished);
 
-    const dependent = await openProj(t, "dependent", { blockedBy: [finished, pending, pending] });
+    const dependent = await openProj(t, "dependent", {
+      blockedBy: [finished, pending, pending],
+    });
     const view = await detail(t, dependent);
     expect(view.ticket.openBlockers).toBe(1);
-    expect(view.blockers.map((b) => [b.ticketId, b.completed]).sort()).toEqual([[finished, true], [pending, false]].sort());
+    expect(view.blockers.map((b) => [b.ticketId, b.completed]).sort()).toEqual(
+      [
+        [finished, true],
+        [pending, false],
+      ].sort(),
+    );
     await drain(t);
-    expect((await events(t)).find((row) => row.ticketId === dependent && row.type === "opened")).toMatchObject({ blocked: true });
+    const sent = await events(t);
+    expect(
+      sent.find((row) => row.ticketId === dependent && row.type === "opened"),
+    ).toMatchObject({ blocked: true });
 
     const clear = await openProj(t, "clear", { blockedBy: [finished] });
     expect(await counter(t, clear)).toBe(0);
-    expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: clear }))).toMatchObject({ ok: true });
+    expect(
+      await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: clear })),
+    ).toMatchObject({ ok: true });
   });
 
   test("a blocker linked to a started ticket raises its counter without stopping its work", async () => {
@@ -759,11 +1527,29 @@ describe("blockers: counter, claim-next and events", () => {
     const claimSeq = await take(t, worker, A);
 
     await block(t, blocker, worker);
-    expect((await detail(t, worker)).ticket).toMatchObject({ category: "started", openBlockers: 1 });
-    expect(await t.run((ctx) => lab.move(ctx, { ticketId: worker, actor: A, claimSeq, to: "in_review" }))).toMatchObject({ state: "in_review" });
+    const current = await detail(t, worker);
+    expect(current.ticket).toMatchObject({
+      category: "started",
+      openBlockers: 1,
+    });
+    expect(
+      await t.run((ctx) =>
+        lab.move(ctx, {
+          actor: A,
+          claimSeq,
+          ticketId: worker,
+          to: "in_review",
+        }),
+      ),
+    ).toMatchObject({ state: "in_review" });
 
-    await complete(t, blocker, HUMAN);
-    expect((await detail(t, worker)).ticket).toMatchObject({ category: "started", state: "in_review", openBlockers: 0 });
+    await complete(t, blocker, { actor: HUMAN });
+    const current2 = await detail(t, worker);
+    expect(current2.ticket).toMatchObject({
+      category: "started",
+      openBlockers: 0,
+      state: "in_review",
+    });
   });
 
   test("get returns each blocker with its state and completed flag, and the links of each ticket", async () => {
@@ -772,24 +1558,51 @@ describe("blockers: counter, claim-next and events", () => {
     const pending = await openProj(t, "pending");
     const canceled = await openProj(t, "canceled");
     const failed = await openProj(t, "failed");
-    const dependent = await openProj(t, "dependent", { blockedBy: [finished, pending, canceled, failed] });
-    await label(t, dependent, "bug");
+    const dependent = await openProj(t, "dependent", {
+      blockedBy: [finished, pending, canceled, failed],
+    });
+    await label(t, dependent, { name: "bug" });
     await complete(t, finished);
     await endBlocker(t, canceled, "canceled");
     await endBlocker(t, failed, "failed");
 
     const view = await detail(t, dependent);
-    const flags = (ticketId: string) => view.blockers.find((b) => b.ticketId === ticketId);
-    expect(flags(finished)).toMatchObject({ category: "done", resolution: "completed", completed: true });
-    expect(flags(pending)).toMatchObject({ category: "unstarted", completed: false });
-    expect(flags(canceled)).toMatchObject({ category: "canceled", completed: false });
-    expect(flags(failed)).toMatchObject({ category: "done", resolution: "failed", completed: false });
+    const flags = (ticketId: string) =>
+      view.blockers.find((b) => b.ticketId === ticketId);
+    expect(flags(finished)).toMatchObject({
+      category: "done",
+      completed: true,
+      resolution: "completed",
+    });
+    expect(flags(pending)).toMatchObject({
+      category: "unstarted",
+      completed: false,
+    });
+    expect(flags(canceled)).toMatchObject({
+      category: "canceled",
+      completed: false,
+    });
+    expect(flags(failed)).toMatchObject({
+      category: "done",
+      completed: false,
+      resolution: "failed",
+    });
     expect(view.blockers).toHaveLength(4);
     expect(view.ticket.openBlockers).toBe(3);
-    expect(view.links.map((l) => [l.relation, l.refKind, l.ref])).toEqual([["ref", "label", "bug"]]);
+    expect(view.links.map((l) => [l.relation, l.refKind, l.ref])).toEqual([
+      ["ref", "label", "bug"],
+    ]);
 
-    const outgoing = (await detail(t, finished)).links;
-    expect(outgoing).toMatchObject([{ relation: "blocks", ticketId: finished, toTicketId: dependent, createdByRef: LEAD.ref }]);
+    const current = await detail(t, finished);
+    const outgoing = current.links;
+    expect(outgoing).toMatchObject([
+      {
+        createdByRef: LEAD.ref,
+        relation: "blocks",
+        ticketId: finished,
+        toTicketId: dependent,
+      },
+    ]);
     expect(flags(finished)?.linkId).toBe(outgoing.at(0)?.linkId);
   });
 });
@@ -800,18 +1613,36 @@ describe("blockers that end without completing", () => {
     async (how) => {
       const t = await ready();
       const blocker = await openProj(t, "blocker");
-      const dependent = await openProj(t, "dependent", { blockedBy: [blocker] });
+      const dependent = await openProj(t, "dependent", {
+        blockedBy: [blocker],
+      });
 
       await endBlocker(t, blocker, how);
 
-      expect((await detail(t, dependent)).ticket).toMatchObject({ category: "unstarted", openBlockers: 1 });
-      expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: dependent }))).toEqual({ ok: false, reason: "BLOCKED", ticketId: dependent });
-      expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, queue: "proj" }))).toEqual({ ok: false, reason: "EMPTY" });
+      const current = await detail(t, dependent);
+      expect(current.ticket).toMatchObject({
+        category: "unstarted",
+        openBlockers: 1,
+      });
+      expect(
+        await t.run((ctx) =>
+          lab.claim(ctx, { actor: HUMAN, ticketId: dependent }),
+        ),
+      ).toEqual({ ok: false, reason: "BLOCKED", ticketId: dependent });
+      expect(
+        await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, queue: "proj" })),
+      ).toEqual({ ok: false, reason: "EMPTY" });
       const trail = await history(t, dependent);
-      expect(trail.map((row) => row.type)).toEqual(["opened", "blocker_failed"]);
+      expect(trail.map((row) => row.type)).toEqual([
+        "opened",
+        "blocker_failed",
+      ]);
       expect(trail.at(-1)?.reason).toBe(`blocker ${blocker} ended as ${how}`);
       expect(trail.at(-1)?.actorRef).toBe(SYSTEM_PARTY.ref);
-      expect(await eventTypes(t, dependent)).toEqual(["opened", "blocker_failed"]);
+      expect(await eventTypes(t, dependent)).toEqual([
+        "opened",
+        "blocker_failed",
+      ]);
     },
   );
 
@@ -823,11 +1654,20 @@ describe("blockers that end without completing", () => {
 
     await reopenTicket(t, blocker);
     expect(await counter(t, dependent)).toBe(1);
-    await complete(t, blocker, HUMAN);
+    await complete(t, blocker, { actor: HUMAN });
 
-    expect((await detail(t, dependent)).ticket.openBlockers).toBe(0);
-    expect(await historyTypes(t, dependent)).toEqual(["opened", "blocker_failed", "unblocked"]);
-    expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: dependent }))).toMatchObject({ ok: true });
+    const current = await detail(t, dependent);
+    expect(current.ticket.openBlockers).toBe(0);
+    expect(await historyTypes(t, dependent)).toEqual([
+      "opened",
+      "blocker_failed",
+      "unblocked",
+    ]);
+    expect(
+      await t.run((ctx) =>
+        lab.claim(ctx, { actor: HUMAN, ticketId: dependent }),
+      ),
+    ).toMatchObject({ ok: true });
   });
 
   test("a dependent whose blocker was canceled becomes claimable again once the link is removed", async () => {
@@ -835,13 +1675,23 @@ describe("blockers that end without completing", () => {
     const blocker = await openProj(t, "blocker");
     const dependent = await openProj(t, "dependent", { blockedBy: [blocker] });
     await endBlocker(t, blocker, "canceled");
-    const linkId = must((await detail(t, dependent)).blockers.at(0), "blocker link").linkId;
+    const current = await detail(t, dependent);
+    const linkId = must(current.blockers.at(0), "blocker link").linkId;
 
     await t.run((ctx) => lab.unlink(ctx, { linkId }));
 
-    expect((await detail(t, dependent)).ticket.openBlockers).toBe(0);
-    expect(await historyTypes(t, dependent)).toEqual(["opened", "blocker_failed", "unblocked"]);
-    expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: dependent }))).toMatchObject({ ok: true });
+    const current2 = await detail(t, dependent);
+    expect(current2.ticket.openBlockers).toBe(0);
+    expect(await historyTypes(t, dependent)).toEqual([
+      "opened",
+      "blocker_failed",
+      "unblocked",
+    ]);
+    expect(
+      await t.run((ctx) =>
+        lab.claim(ctx, { actor: HUMAN, ticketId: dependent }),
+      ),
+    ).toMatchObject({ ok: true });
   });
 });
 
@@ -851,23 +1701,55 @@ describe("a held dependent waiting on blockers", () => {
     const blocker = await openPeople(t);
     const id = await openAgent(t);
     const claimSeq = await take(t, id, A);
-    await hold(t, id, A, claimSeq, { blockers: [blocker] });
+    await hold(t, id, { actor: A, claimSeq, extra: { blockers: [blocker] } });
 
     const held = await detail(t, id);
-    expect(held.ticket).toMatchObject({ category: "waiting", waitingOn: "blockers", openBlockers: 1, assigneeRef: A.ref });
+    expect(held.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      category: "waiting",
+      openBlockers: 1,
+      waitingOn: "blockers",
+    });
     expect(held.leaseExpiresAt).toBeUndefined();
 
     await drain(t, 2 * MINUTE);
-    await complete(t, blocker, HUMAN);
+    await complete(t, blocker, { actor: HUMAN });
 
     const resumed = await detail(t, id);
-    expect(resumed.ticket).toMatchObject({ state: "working", category: "started", openBlockers: 0, assigneeRef: A.ref, claimSeq });
+    expect(resumed.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      category: "started",
+      claimSeq,
+      openBlockers: 0,
+      state: "working",
+    });
     expect(resumed.ticket.waitingOn).toBeUndefined();
-    expect(resumed.leaseExpiresAt).toBe((await lastTransitionAt(t, id)) + 5 * MINUTE);
-    expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "held", "resumed"]);
-    expect(await eventTypes(t, id)).toEqual(["opened", "claimed", "held", "resumed"]);
+    expect(resumed.leaseExpiresAt).toBe(
+      (await lastTransitionAt(t, id)) + 5 * MINUTE,
+    );
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "held",
+      "resumed",
+    ]);
+    expect(await eventTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "held",
+      "resumed",
+    ]);
 
-    const done = await t.run((ctx) => lab.resolve(ctx, { queue: "agent", ticketId: id, actor: A, claimSeq, resolution: "completed", result: { ok: true } }));
+    const done = await t.run((ctx) =>
+      lab.resolve(ctx, {
+        actor: A,
+        claimSeq,
+        queue: "agent",
+        resolution: "completed",
+        result: { ok: true },
+        ticketId: id,
+      }),
+    );
     expect(done.category).toBe("done");
   });
 
@@ -877,13 +1759,30 @@ describe("a held dependent waiting on blockers", () => {
     const second = await openPeople(t);
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
-    await hold(t, id, A, claimSeq, { blockers: [first, second] });
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", waitingOn: "blockers", openBlockers: 2 });
+    await hold(t, id, {
+      actor: A,
+      claimSeq,
+      extra: { blockers: [first, second] },
+    });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      category: "waiting",
+      openBlockers: 2,
+      waitingOn: "blockers",
+    });
 
-    await complete(t, first, HUMAN);
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", openBlockers: 1 });
-    await complete(t, second, HUMAN);
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "started", openBlockers: 0 });
+    await complete(t, first, { actor: HUMAN });
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      category: "waiting",
+      openBlockers: 1,
+    });
+    await complete(t, second, { actor: HUMAN });
+    const current3 = await detail(t, id);
+    expect(current3.ticket).toMatchObject({
+      category: "started",
+      openBlockers: 0,
+    });
   });
 
   test.each(["canceled", "failed", "rejected"] as const)(
@@ -893,16 +1792,36 @@ describe("a held dependent waiting on blockers", () => {
       const blocker = await openPeople(t);
       const id = await openAgent(t);
       const claimSeq = await take(t, id, A);
-      await hold(t, id, A, claimSeq, { blockers: [blocker] });
+      await hold(t, id, { actor: A, claimSeq, extra: { blockers: [blocker] } });
 
       await endBlocker(t, blocker, how);
 
       const after = await detail(t, id);
-      expect(after.ticket).toMatchObject({ state: "working", category: "started", openBlockers: 1, assigneeRef: A.ref, claimSeq });
+      expect(after.ticket).toMatchObject({
+        assigneeRef: A.ref,
+        category: "started",
+        claimSeq,
+        openBlockers: 1,
+        state: "working",
+      });
       expect(after.ticket.waitingOn).toBeUndefined();
-      expect(after.leaseExpiresAt).toBe((await lastTransitionAt(t, id)) + 5 * MINUTE);
-      expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "held", "blocker_failed", "resumed"]);
-      expect(await eventTypes(t, id)).toEqual(["opened", "claimed", "held", "blocker_failed", "resumed"]);
+      expect(after.leaseExpiresAt).toBe(
+        (await lastTransitionAt(t, id)) + 5 * MINUTE,
+      );
+      expect(await historyTypes(t, id)).toEqual([
+        "opened",
+        "claimed",
+        "held",
+        "blocker_failed",
+        "resumed",
+      ]);
+      expect(await eventTypes(t, id)).toEqual([
+        "opened",
+        "claimed",
+        "held",
+        "blocker_failed",
+        "resumed",
+      ]);
     },
   );
 
@@ -911,13 +1830,23 @@ describe("a held dependent waiting on blockers", () => {
     const blocker = await openPeople(t);
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
-    await hold(t, id, A, claimSeq, { blockers: [blocker] });
-    const linkId = must((await detail(t, id)).blockers.at(0), "blocker link").linkId;
+    await hold(t, id, { actor: A, claimSeq, extra: { blockers: [blocker] } });
+    const current = await detail(t, id);
+    const linkId = must(current.blockers.at(0), "blocker link").linkId;
 
     await t.run((ctx) => lab.unlink(ctx, { linkId }));
 
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "started", openBlockers: 0 });
-    expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "held", "resumed"]);
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      category: "started",
+      openBlockers: 0,
+    });
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "held",
+      "resumed",
+    ]);
   });
 });
 
@@ -929,13 +1858,37 @@ describe("hold", () => {
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
 
-    const held = await t.run((ctx) => lab.hold(ctx, { ticketId: id, actor: A, claimSeq, blockers: [first, second], reason: "needs two approvals" }));
+    const held = await t.run((ctx) =>
+      lab.hold(ctx, {
+        actor: A,
+        blockers: [first, second],
+        claimSeq,
+        reason: "needs two approvals",
+        ticketId: id,
+      }),
+    );
 
-    expect(held).toMatchObject({ queue: "people", state: "waiting", category: "waiting", claimSeq });
+    expect(held).toMatchObject({
+      category: "waiting",
+      claimSeq,
+      queue: "people",
+      state: "waiting",
+    });
     const view = await detail(t, id);
-    expect(view.ticket).toMatchObject({ waitingOn: "blockers", openBlockers: 2, assigneeRef: A.ref });
-    expect(view.blockers.map((b) => b.ticketId).sort()).toEqual([first, second].sort());
-    expect((await history(t, id)).at(-1)).toMatchObject({ type: "held", reason: "needs two approvals", toState: "waiting" });
+    expect(view.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      openBlockers: 2,
+      waitingOn: "blockers",
+    });
+    expect(view.blockers.map((b) => b.ticketId).sort()).toEqual(
+      [first, second].sort(),
+    );
+    const rows = await history(t, id);
+    expect(rows.at(-1)).toMatchObject({
+      reason: "needs two approvals",
+      toState: "waiting",
+      type: "held",
+    });
   });
 
   test("hold in a desk queue lands on on_hold when it waits on blockers", async () => {
@@ -944,8 +1897,14 @@ describe("hold", () => {
     const id = await openDesk(t);
     const claimSeq = await take(t, id, A);
 
-    expect(await hold(t, id, A, claimSeq, { blockers: [blocker] })).toMatchObject({ state: "on_hold", category: "waiting" });
-    expect((await detail(t, id)).ticket).toMatchObject({ waitingOn: "blockers", openBlockers: 1 });
+    expect(
+      await hold(t, id, { actor: A, claimSeq, extra: { blockers: [blocker] } }),
+    ).toMatchObject({ category: "waiting", state: "on_hold" });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      openBlockers: 1,
+      waitingOn: "blockers",
+    });
   });
 
   test("hold counts a blocker once when it is listed twice or is already linked", async () => {
@@ -957,7 +1916,11 @@ describe("hold", () => {
     await block(t, linked, id);
     expect(await counter(t, id)).toBe(1);
 
-    await hold(t, id, A, claimSeq, { blockers: [linked, fresh, fresh] });
+    await hold(t, id, {
+      actor: A,
+      claimSeq,
+      extra: { blockers: [linked, fresh, fresh] },
+    });
 
     const view = await detail(t, id);
     expect(view.ticket.openBlockers).toBe(2);
@@ -967,12 +1930,18 @@ describe("hold", () => {
   test("hold with only completed blockers is NOT_BLOCKED and changes nothing", async () => {
     const t = await ready();
     const finished = await openPeople(t);
-    await complete(t, finished, HUMAN);
+    await complete(t, finished, { actor: HUMAN });
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
 
-    await expectCode(hold(t, id, A, claimSeq, { blockers: [finished] }), "NOT_BLOCKED");
-    await expectCode(hold(t, id, A, claimSeq, { waitingOn: "blockers" }), "NOT_BLOCKED");
+    await expectCode(
+      hold(t, id, { actor: A, claimSeq, extra: { blockers: [finished] } }),
+      "NOT_BLOCKED",
+    );
+    await expectCode(
+      hold(t, id, { actor: A, claimSeq, extra: { waitingOn: "blockers" } }),
+      "NOT_BLOCKED",
+    );
 
     const view = await detail(t, id);
     expect(view.ticket).toMatchObject({ category: "started", openBlockers: 0 });
@@ -982,16 +1951,26 @@ describe("hold", () => {
   test("hold with a completed and an open blocker waits on the open one only", async () => {
     const t = await ready();
     const finished = await openPeople(t);
-    await complete(t, finished, HUMAN);
+    await complete(t, finished, { actor: HUMAN });
     const open = await openPeople(t);
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
 
-    await hold(t, id, A, claimSeq, { blockers: [finished, open] });
+    await hold(t, id, {
+      actor: A,
+      claimSeq,
+      extra: { blockers: [finished, open] },
+    });
 
     const view = await detail(t, id);
-    expect(view.ticket).toMatchObject({ category: "waiting", waitingOn: "blockers", openBlockers: 1 });
-    expect(view.blockers.find((b) => b.ticketId === finished)?.completed).toBe(true);
+    expect(view.ticket).toMatchObject({
+      category: "waiting",
+      openBlockers: 1,
+      waitingOn: "blockers",
+    });
+    expect(view.blockers.find((b) => b.ticketId === finished)?.completed).toBe(
+      true,
+    );
   });
 
   test("hold with waitingOn blockers waits on blockers that are already linked, and resumes when they complete", async () => {
@@ -1001,12 +1980,24 @@ describe("hold", () => {
     const claimSeq = await take(t, id, A);
     await block(t, blocker, id);
 
-    const held = await hold(t, id, A, claimSeq, { waitingOn: "blockers" });
+    const held = await hold(t, id, {
+      actor: A,
+      claimSeq,
+      extra: { waitingOn: "blockers" },
+    });
 
     expect(held).toMatchObject({ category: "waiting" });
-    expect((await detail(t, id)).ticket).toMatchObject({ waitingOn: "blockers", openBlockers: 1 });
-    await complete(t, blocker, HUMAN);
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "started", openBlockers: 0 });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      openBlockers: 1,
+      waitingOn: "blockers",
+    });
+    await complete(t, blocker, { actor: HUMAN });
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      category: "started",
+      openBlockers: 0,
+    });
   });
 
   test("hold without blockers waits on something outside until the holder resumes", async () => {
@@ -1014,28 +2005,55 @@ describe("hold", () => {
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
 
-    expect(await hold(t, id, A, claimSeq)).toMatchObject({ state: "waiting", category: "waiting" });
-    expect((await detail(t, id)).ticket).toMatchObject({ waitingOn: "external", openBlockers: 0, assigneeRef: A.ref });
+    expect(await hold(t, id, { actor: A, claimSeq })).toMatchObject({
+      category: "waiting",
+      state: "waiting",
+    });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      openBlockers: 0,
+      waitingOn: "external",
+    });
 
     await drain(t, 2 * DAY);
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", waitingOn: "external", assigneeRef: A.ref });
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      assigneeRef: A.ref,
+      category: "waiting",
+      waitingOn: "external",
+    });
 
-    const resumed = await t.run((ctx) => lab.resume(ctx, { ticketId: id, actor: A, claimSeq }));
-    expect(resumed).toMatchObject({ state: "working", category: "started" });
-    expect(await historyTypes(t, id)).toEqual(["opened", "claimed", "held", "resumed"]);
+    const resumed = await t.run((ctx) =>
+      lab.resume(ctx, { actor: A, claimSeq, ticketId: id }),
+    );
+    expect(resumed).toMatchObject({ category: "started", state: "working" });
+    expect(await historyTypes(t, id)).toEqual([
+      "opened",
+      "claimed",
+      "held",
+      "resumed",
+    ]);
   });
 
   test("hold without blockers can be resumed by a trusted host call", async () => {
     const t = await ready();
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
-    await hold(t, id, A, claimSeq);
+    await hold(t, id, { actor: A, claimSeq });
 
-    const resumed = await t.run((ctx) => lab.resume(ctx, { ticketId: id, actor: LEAD, trusted: true }));
+    const resumed = await t.run((ctx) =>
+      lab.resume(ctx, { actor: LEAD, ticketId: id, trusted: true }),
+    );
 
     expect(resumed).toMatchObject({ category: "started", claimSeq });
-    expect((await detail(t, id)).ticket).toMatchObject({ assigneeRef: A.ref });
-    expect((await history(t, id)).at(-1)).toMatchObject({ type: "resumed", actorRef: LEAD.ref });
+    const current = await detail(t, id);
+    expect(current.ticket).toMatchObject({ assigneeRef: A.ref });
+    const rows = await history(t, id);
+    expect(rows.at(-1)).toMatchObject({
+      actorRef: LEAD.ref,
+      type: "resumed",
+    });
   });
 
   test("hold and resume are refused for a non-holder and a stale claimSeq, and resume needs a claimSeq unless trusted", async () => {
@@ -1043,22 +2061,41 @@ describe("hold", () => {
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
 
-    await expectCode(hold(t, id, B, claimSeq), "NOT_HOLDER");
-    await expectCode(hold(t, id, A, claimSeq - 1), "CLAIM_LOST");
-    expect((await detail(t, id)).ticket.category).toBe("started");
+    await expectCode(hold(t, id, { actor: B, claimSeq }), "NOT_HOLDER");
+    await expectCode(
+      hold(t, id, { actor: A, claimSeq: claimSeq - 1 }),
+      "CLAIM_LOST",
+    );
+    const current = await detail(t, id);
+    expect(current.ticket.category).toBe("started");
 
-    await hold(t, id, A, claimSeq);
-    await expectCode(t.run((ctx) => lab.resume(ctx, { ticketId: id, actor: B, claimSeq })), "NOT_HOLDER");
-    await expectCode(t.run((ctx) => lab.resume(ctx, { ticketId: id, actor: A, claimSeq: claimSeq - 1 })), "CLAIM_LOST");
-    await expectCode(t.run((ctx) => lab.resume(ctx, { ticketId: id, actor: A })), "INVALID_ARGUMENT");
-    expect((await detail(t, id)).ticket).toMatchObject({ category: "waiting", waitingOn: "external" });
+    await hold(t, id, { actor: A, claimSeq });
+    await expectCode(
+      t.run((ctx) => lab.resume(ctx, { actor: B, claimSeq, ticketId: id })),
+      "NOT_HOLDER",
+    );
+    await expectCode(
+      t.run((ctx) =>
+        lab.resume(ctx, { actor: A, claimSeq: claimSeq - 1, ticketId: id }),
+      ),
+      "CLAIM_LOST",
+    );
+    await expectCode(
+      t.run((ctx) => lab.resume(ctx, { actor: A, ticketId: id })),
+      "INVALID_ARGUMENT",
+    );
+    const current2 = await detail(t, id);
+    expect(current2.ticket).toMatchObject({
+      category: "waiting",
+      waitingOn: "external",
+    });
   });
 
   test("hold on a ticket that is not started is INVALID_MOVE", async () => {
     const t = await ready();
     const id = await openPeople(t);
 
-    await expectCode(hold(t, id, A, 0), "INVALID_MOVE");
+    await expectCode(hold(t, id, { actor: A, claimSeq: 0 }), "INVALID_MOVE");
   });
 });
 
@@ -1071,7 +2108,8 @@ describe("the cycle check", () => {
 
     await expectCode(block(t, b, a), "CYCLE");
 
-    expect((await detail(t, a)).blockers).toEqual([]);
+    const current = await detail(t, a);
+    expect(current.blockers).toEqual([]);
     expect(await counter(t, a)).toBe(0);
     expect(await counter(t, b)).toBe(1);
   });
@@ -1082,7 +2120,8 @@ describe("the cycle check", () => {
 
     await expectCode(block(t, a, a), "CYCLE");
 
-    expect((await detail(t, a)).links).toEqual([]);
+    const current = await detail(t, a);
+    expect(current.links).toEqual([]);
     expect(await counter(t, a)).toBe(0);
   });
 
@@ -1109,9 +2148,19 @@ describe("the cycle check", () => {
     const t = await ready();
     const id = await openPeople(t);
     const claimSeq = await take(t, id, A);
-    const downstream = await t.run((ctx) => lab.open(ctx, { queue: "people", actor: REQ, title: "downstream", blockedBy: [id] }));
+    const downstream = await t.run((ctx) =>
+      lab.open(ctx, {
+        actor: REQ,
+        blockedBy: [id],
+        queue: "people",
+        title: "downstream",
+      }),
+    );
 
-    await expectCode(hold(t, id, A, claimSeq, { blockers: [downstream] }), "CYCLE");
+    await expectCode(
+      hold(t, id, { actor: A, claimSeq, extra: { blockers: [downstream] } }),
+      "CYCLE",
+    );
 
     const view = await detail(t, id);
     expect(view.ticket).toMatchObject({ category: "started", openBlockers: 0 });
@@ -1119,14 +2168,25 @@ describe("the cycle check", () => {
   });
 });
 
-describe("blocker caps with small limits", () => {
-  const openG = (t: T, title: string, blockedBy?: string[]) =>
-    t.run((ctx) => graph.open(ctx, { queue: "g", actor: LEAD, title, blockedBy }));
-  const ticketCount = async (t: T) => {
-    const page = await t.run((ctx) => lab.list(ctx, { filter: { by: "queue", queue: "g" }, paginationOpts: PAGE }));
-    return page.page.length;
-  };
+const openG = (t: T, title: string, blockedBy?: string[]) =>
+  t.run((ctx) =>
+    graph.open(
+      ctx,
+      definedProps({ actor: LEAD, blockedBy, queue: "g", title }),
+    ),
+  );
 
+const ticketCount = async (t: T) => {
+  const page = await t.run((ctx) =>
+    lab.list(ctx, {
+      filter: { by: "queue", queue: "g" },
+      paginationOpts: PAGE,
+    }),
+  );
+  return page.page.length;
+};
+
+describe("blocker caps with small limits", () => {
   test("a ticket may have maxBlockers blockers and one more is TOO_MANY_BLOCKERS, through link and through open", async () => {
     const t = await readyWith(graph);
     const b1 = await openG(t, "b1");
@@ -1137,7 +2197,8 @@ describe("blocker caps with small limits", () => {
     expect(await counter(t, atLimit)).toBe(2);
 
     await expectCode(block(t, b3, atLimit), "TOO_MANY_BLOCKERS");
-    expect((await detail(t, atLimit)).blockers).toHaveLength(2);
+    const current = await detail(t, atLimit);
+    expect(current.blockers).toHaveLength(2);
     expect(await counter(t, atLimit)).toBe(2);
 
     const before = await ticketCount(t);
@@ -1150,18 +2211,35 @@ describe("blocker caps with small limits", () => {
     const b1 = await openG(t, "b1");
     const b2 = await openG(t, "b2");
     const b3 = await openG(t, "b3");
-    const openW = (title: string) => t.run((ctx) => graph.open(ctx, { queue: "w", actor: LEAD, title }));
+    const openW = (title: string) =>
+      t.run((ctx) => graph.open(ctx, { actor: LEAD, queue: "w", title }));
     const past = await openW("past");
     const pastSeq = await take(t, past, A);
     const atLimit = await openW("at the limit");
     const limitSeq = await take(t, atLimit, A);
 
-    await expectCode(hold(t, past, A, pastSeq, { blockers: [b1, b2, b3] }), "TOO_MANY_BLOCKERS");
+    await expectCode(
+      hold(t, past, {
+        actor: A,
+        claimSeq: pastSeq,
+        extra: { blockers: [b1, b2, b3] },
+      }),
+      "TOO_MANY_BLOCKERS",
+    );
     const refused = await detail(t, past);
-    expect(refused.ticket).toMatchObject({ category: "started", openBlockers: 0 });
+    expect(refused.ticket).toMatchObject({
+      category: "started",
+      openBlockers: 0,
+    });
     expect(refused.blockers).toEqual([]);
 
-    expect(await hold(t, atLimit, A, limitSeq, { blockers: [b1, b2] })).toMatchObject({ category: "waiting" });
+    expect(
+      await hold(t, atLimit, {
+        actor: A,
+        claimSeq: limitSeq,
+        extra: { blockers: [b1, b2] },
+      }),
+    ).toMatchObject({ category: "waiting" });
     expect(await counter(t, atLimit)).toBe(2);
   });
 
@@ -1212,9 +2290,11 @@ describe("link and unlink on blocks", () => {
     const first = await block(t, blocker, dependent);
     expect(await block(t, blocker, dependent)).toBe(first);
     expect(await counter(t, dependent)).toBe(1);
-    expect((await detail(t, dependent)).blockers).toHaveLength(1);
+    const current = await detail(t, dependent);
+    expect(current.blockers).toHaveLength(1);
 
-    const openLink = must((await detail(t, viaOpen)).blockers.at(0), "open link").linkId;
+    const current2 = await detail(t, viaOpen);
+    const openLink = must(current2.blockers.at(0), "open link").linkId;
     expect(await block(t, blocker, viaOpen)).toBe(openLink);
     expect(await counter(t, viaOpen)).toBe(1);
   });
@@ -1225,18 +2305,29 @@ describe("link and unlink on blocks", () => {
     const other = await openProj(t, "other");
 
     await expectCode(block(t, other, sealed), "SEALED");
-    await expectCode(linkTo(t, sealed, "relates", other), "SEALED");
-    await expectCode(label(t, sealed, "bug"), "SEALED");
-    expect((await detail(t, sealed)).links).toEqual([]);
+    await expectCode(
+      linkTo(t, sealed, { relation: "relates", toTicketId: other }),
+      "SEALED",
+    );
+    await expectCode(label(t, sealed, { name: "bug" }), "SEALED");
+    const current = await detail(t, sealed);
+    expect(current.links).toEqual([]);
   });
 
   test("unlink of a blocks link lowers the counter and unblocks the dependent at zero", async () => {
     const t = await ready();
     const first = await openProj(t, "first");
     const second = await openProj(t, "second");
-    const dependent = await openProj(t, "dependent", { blockedBy: [first, second] });
-    const links = (await detail(t, dependent)).blockers;
-    const linkOf = (ticketId: string) => must(links.find((b) => b.ticketId === ticketId), `link of ${ticketId}`).linkId;
+    const dependent = await openProj(t, "dependent", {
+      blockedBy: [first, second],
+    });
+    const current = await detail(t, dependent);
+    const links = current.blockers;
+    const linkOf = (ticketId: string) =>
+      must(
+        links.find((b) => b.ticketId === ticketId),
+        `link of ${ticketId}`,
+      ).linkId;
 
     await t.run((ctx) => lab.unlink(ctx, { linkId: linkOf(first) }));
     expect(await counter(t, dependent)).toBe(1);
@@ -1245,23 +2336,37 @@ describe("link and unlink on blocks", () => {
     await t.run((ctx) => lab.unlink(ctx, { linkId: linkOf(second) }));
     expect(await counter(t, dependent)).toBe(0);
     expect(await eventTypes(t, dependent)).toEqual(["opened", "unblocked"]);
-    expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: dependent }))).toMatchObject({ ok: true });
+    expect(
+      await t.run((ctx) =>
+        lab.claim(ctx, { actor: HUMAN, ticketId: dependent }),
+      ),
+    ).toMatchObject({ ok: true });
   });
 
   test("unlink of a link whose blocker already completed leaves the counter alone, and a second unlink is NOT_FOUND", async () => {
     const t = await ready();
     const finished = await openProj(t, "finished");
     const open = await openProj(t, "open");
-    const dependent = await openProj(t, "dependent", { blockedBy: [finished, open] });
+    const dependent = await openProj(t, "dependent", {
+      blockedBy: [finished, open],
+    });
     await complete(t, finished);
     expect(await counter(t, dependent)).toBe(1);
-    const linkId = must((await detail(t, dependent)).blockers.find((b) => b.ticketId === finished), "finished link").linkId;
+    const current = await detail(t, dependent);
+    const linkId = must(
+      current.blockers.find((b) => b.ticketId === finished),
+      "finished link",
+    ).linkId;
 
     await t.run((ctx) => lab.unlink(ctx, { linkId }));
     expect(await counter(t, dependent)).toBe(1);
-    expect((await detail(t, dependent)).blockers.map((b) => b.ticketId)).toEqual([open]);
+    const current2 = await detail(t, dependent);
+    expect(current2.blockers.map((b) => b.ticketId)).toEqual([open]);
 
-    await expectCode(t.run((ctx) => lab.unlink(ctx, { linkId })), "NOT_FOUND");
+    await expectCode(
+      t.run((ctx) => lab.unlink(ctx, { linkId })),
+      "NOT_FOUND",
+    );
   });
 
   test("reopening a completed blocker re-blocks its dependents until it completes again", async () => {
@@ -1273,16 +2378,20 @@ describe("link and unlink on blocks", () => {
     expect(await counter(t, first)).toBe(0);
     expect(await counter(t, second)).toBe(0);
 
-    await t.run((ctx) => lab.reopen(ctx, { ticketId: blocker, actor: LEAD }));
+    await t.run((ctx) => lab.reopen(ctx, { actor: LEAD, ticketId: blocker }));
 
     expect(await counter(t, first)).toBe(1);
     expect(await counter(t, second)).toBe(1);
-    expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: first }))).toEqual({ ok: false, reason: "BLOCKED", ticketId: first });
+    expect(
+      await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: first })),
+    ).toEqual({ ok: false, reason: "BLOCKED", ticketId: first });
 
-    await complete(t, blocker, HUMAN);
+    await complete(t, blocker, { actor: HUMAN });
     expect(await counter(t, first)).toBe(0);
     expect(await counter(t, second)).toBe(0);
-    expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: first }))).toMatchObject({ ok: true });
+    expect(
+      await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: first })),
+    ).toMatchObject({ ok: true });
   });
 });
 
@@ -1292,26 +2401,39 @@ describe("links other than blocks", () => {
     const a = await openProj(t, "a");
     const b = await openProj(t, "b");
 
-    const related = await linkTo(t, a, "relates", b);
-    const duplicate = await linkTo(t, a, "duplicates", b);
-    expect(await linkTo(t, a, "relates", b)).toBe(related);
-    expect(await linkTo(t, a, "duplicates", b)).toBe(duplicate);
+    const related = await linkTo(t, a, { relation: "relates", toTicketId: b });
+    const duplicate = await linkTo(t, a, {
+      relation: "duplicates",
+      toTicketId: b,
+    });
+    expect(await linkTo(t, a, { relation: "relates", toTicketId: b })).toBe(
+      related,
+    );
+    expect(await linkTo(t, a, { relation: "duplicates", toTicketId: b })).toBe(
+      duplicate,
+    );
     expect(duplicate).not.toBe(related);
 
     const view = await detail(t, a);
-    expect(view.links.map((l) => [l.relation, l.toTicketId, l.createdByRef]).sort()).toEqual(
+    expect(
+      view.links.map((l) => [l.relation, l.toTicketId, l.createdByRef]).sort(),
+    ).toEqual(
       [
         ["duplicates", b, LEAD.ref],
         ["relates", b, LEAD.ref],
       ].sort(),
     );
     expect(view.ticket.openBlockers).toBe(0);
-    expect((await detail(t, b)).blockers).toEqual([]);
+    const current = await detail(t, b);
+    expect(current.blockers).toEqual([]);
     expect(await counter(t, b)).toBe(0);
-    expect(await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: b }))).toMatchObject({ ok: true });
+    expect(
+      await t.run((ctx) => lab.claim(ctx, { actor: HUMAN, ticketId: b })),
+    ).toMatchObject({ ok: true });
 
     await t.run((ctx) => lab.unlink(ctx, { linkId: related }));
-    expect((await detail(t, a)).links.map((l) => l.relation)).toEqual(["duplicates"]);
+    const current2 = await detail(t, a);
+    expect(current2.links.map((l) => l.relation)).toEqual(["duplicates"]);
   });
 
   test("a label is a ref link with refKind label: stored once per ticket and found by listByRef", async () => {
@@ -1319,14 +2441,16 @@ describe("links other than blocks", () => {
     const p = await openProj(t, "p");
     const q = await openProj(t, "q");
     const r = await openProj(t, "r");
-    const bugOnP = await label(t, p, "bug");
-    await label(t, q, "bug");
-    await label(t, r, "feature");
-    await label(t, p, "sprint-1", "cycle");
-    expect(await label(t, p, "bug")).toBe(bugOnP);
+    const bugOnP = await label(t, p, { name: "bug" });
+    await label(t, q, { name: "bug" });
+    await label(t, r, { name: "feature" });
+    await label(t, p, { name: "sprint-1", refKind: "cycle" });
+    expect(await label(t, p, { name: "bug" })).toBe(bugOnP);
 
     const byRef = async (refKind: string, ref: string) => {
-      const page = await t.run((ctx) => lab.listByRef(ctx, { refKind, ref, paginationOpts: PAGE }));
+      const page = await t.run((ctx) =>
+        lab.listByRef(ctx, { paginationOpts: PAGE, ref, refKind }),
+      );
       return page.page.map((l) => l.ticketId).sort();
     };
     expect(await byRef("label", "bug")).toEqual([p, q].sort());
@@ -1334,7 +2458,11 @@ describe("links other than blocks", () => {
     expect(await byRef("cycle", "sprint-1")).toEqual([p]);
     expect(await byRef("label", "sprint-1")).toEqual([]);
     expect(await byRef("label", "missing")).toEqual([]);
-    expect((await detail(t, p)).links.map((l) => [l.refKind, l.ref]).sort()).toEqual([["cycle", "sprint-1"], ["label", "bug"]]);
+    const current = await detail(t, p);
+    expect(current.links.map((l) => [l.refKind, l.ref]).sort()).toEqual([
+      ["cycle", "sprint-1"],
+      ["label", "bug"],
+    ]);
 
     await t.run((ctx) => lab.unlink(ctx, { linkId: bugOnP }));
     expect(await byRef("label", "bug")).toEqual([q]);
@@ -1345,20 +2473,38 @@ describe("links other than blocks", () => {
     const t = await ready();
     const a = await openProj(t, "a");
     const b = await openProj(t, "b");
-    const send = (args: { relation: "blocks" | "duplicates" | "relates" | "ref"; toTicketId?: string; refKind?: string; ref?: string }) =>
-      t.run((ctx) => lab.link(ctx, { ticketId: a, actor: LEAD, ...args }));
+    const send = (args: {
+      ref?: string;
+      refKind?: string;
+      relation: "blocks" | "duplicates" | "ref" | "relates";
+      toTicketId?: string;
+    }) => t.run((ctx) => lab.link(ctx, { actor: LEAD, ticketId: a, ...args }));
 
     await expectCode(send({ relation: "relates" }), "INVALID_ARGUMENT");
     await expectCode(send({ relation: "duplicates" }), "INVALID_ARGUMENT");
     await expectCode(send({ relation: "blocks" }), "INVALID_ARGUMENT");
-    await expectCode(send({ relation: "ref", ref: "bug" }), "INVALID_ARGUMENT");
-    await expectCode(send({ relation: "ref", refKind: "label" }), "INVALID_ARGUMENT");
-    await expectCode(send({ relation: "ref", refKind: "label", ref: "bug", toTicketId: b }), "INVALID_ARGUMENT");
-    await expectCode(send({ relation: "relates", toTicketId: a }), "INVALID_ARGUMENT");
-    await expectCode(send({ relation: "duplicates", toTicketId: a }), "INVALID_ARGUMENT");
+    await expectCode(send({ ref: "bug", relation: "ref" }), "INVALID_ARGUMENT");
+    await expectCode(
+      send({ refKind: "label", relation: "ref" }),
+      "INVALID_ARGUMENT",
+    );
+    await expectCode(
+      send({ ref: "bug", refKind: "label", relation: "ref", toTicketId: b }),
+      "INVALID_ARGUMENT",
+    );
+    await expectCode(
+      send({ relation: "relates", toTicketId: a }),
+      "INVALID_ARGUMENT",
+    );
+    await expectCode(
+      send({ relation: "duplicates", toTicketId: a }),
+      "INVALID_ARGUMENT",
+    );
 
-    expect((await detail(t, a)).links).toEqual([]);
-    expect((await detail(t, b)).links).toEqual([]);
+    const current = await detail(t, a);
+    expect(current.links).toEqual([]);
+    const current2 = await detail(t, b);
+    expect(current2.links).toEqual([]);
     expect(await counter(t, a)).toBe(0);
   });
 
@@ -1367,12 +2513,14 @@ describe("links other than blocks", () => {
     const a = await openProj(t, "a");
     const b = await openProj(t, "b");
 
-    const onA = await label(t, a, "shared");
-    const onB = await label(t, b, "shared");
+    const onA = await label(t, a, { name: "shared" });
+    const onB = await label(t, b, { name: "shared" });
 
     expect(onA).not.toBe(onB);
-    expect((await detail(t, a)).links).toHaveLength(1);
-    expect((await detail(t, b)).links).toHaveLength(1);
+    const current = await detail(t, a);
+    expect(current.links).toHaveLength(1);
+    const current2 = await detail(t, b);
+    expect(current2.links).toHaveLength(1);
   });
 });
 
@@ -1380,27 +2528,28 @@ describe("links other than blocks", () => {
 function lcg(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 4294967296;
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 4_294_967_296;
   };
 }
 
-interface Stats {
-  linked: number;
-  cycles: number;
-  unlinked: number;
-  claimed: number;
-  refused: number;
-  completed: number;
-  failed: number;
+type Stats = {
   canceled: number;
+  claimed: number;
+  completed: number;
+  cycles: number;
+  failed: number;
+  linked: number;
+  refused: number;
   reopened: number;
-}
+  unlinked: number;
+};
 
 async function snapshot(t: T, ids: readonly string[]): Promise<TicketDetail[]> {
   return await t.run(async (ctx) => {
     const found: TicketDetail[] = [];
-    for (const ticketId of ids) found.push(must(await lab.get(ctx, { ticketId }), `ticket ${ticketId}`));
+    for (const ticketId of ids)
+      found.push(must(await lab.get(ctx, { ticketId }), `ticket ${ticketId}`));
     return found;
   });
 }
@@ -1409,13 +2558,21 @@ async function snapshot(t: T, ids: readonly string[]): Promise<TicketDetail[]> {
 function drift(snap: readonly TicketDetail[]): string[] {
   return snap.flatMap((view) => {
     const fresh = view.blockers.filter((b) => !b.completed).length;
-    return view.ticket.openBlockers === fresh ? [] : [`${view.ticket.title}: counter ${view.ticket.openBlockers}, links say ${fresh}`];
+    return view.ticket.openBlockers === fresh
+      ? []
+      : [
+          `${view.ticket.title}: counter ${view.ticket.openBlockers}, links say ${fresh}`,
+        ];
   });
 }
 
-function pick(snap: readonly TicketDetail[], next: () => number, applies: (view: TicketDetail) => boolean): TicketDetail | undefined {
+function pick(
+  snap: readonly TicketDetail[],
+  next: () => number,
+  applies: (view: TicketDetail) => boolean,
+): TicketDetail | undefined {
   const start = Math.floor(next() * snap.length);
-  for (let offset = 0; offset < snap.length; offset += 1) {
+  for (const offset of Array.from({ length: snap.length }).keys()) {
     const view = snap[(start + offset) % snap.length];
     if (view && applies(view)) return view;
   }
@@ -1427,23 +2584,44 @@ function isEnded(view: TicketDetail): boolean {
 }
 
 function neverClears(view: TicketDetail): boolean {
-  return isEnded(view) && !(view.ticket.category === "done" && view.ticket.resolution === "completed");
+  return (
+    isEnded(view) &&
+    !(view.ticket.category === "done" && view.ticket.resolution === "completed")
+  );
 }
 
-async function randomStep(t: T, next: () => number, snap: readonly TicketDetail[], stats: Stats): Promise<string> {
+async function randomStep(
+  t: T,
+  next: () => number,
+  { snap, stats }: { snap: readonly TicketDetail[]; stats: Stats },
+): Promise<string> {
   const roll = next();
   const wantFree = next() < 0.6;
 
   if (roll < 0.25) {
     const blocker = must(snap[Math.floor(next() * snap.length)], "blocker");
     const gap = 1 + Math.floor(next() * (snap.length - 1));
-    const dependent = must(snap[(snap.indexOf(blocker) + gap) % snap.length], "dependent");
-    const linkedAlready = dependent.blockers.some((b) => b.ticketId === blocker.ticket.ticketId);
+    const dependent = must(
+      snap[(snap.indexOf(blocker) + gap) % snap.length],
+      "dependent",
+    );
+    const linkedAlready = dependent.blockers.some(
+      (b) => b.ticketId === blocker.ticket.ticketId,
+    );
     if (neverClears(blocker) && !linkedAlready) {
-      await expectCode(block(t, blocker.ticket.ticketId, dependent.ticket.ticketId), "INVALID_ARGUMENT");
+      await expectCode(
+        block(t, blocker.ticket.ticketId, dependent.ticket.ticketId),
+        "INVALID_ARGUMENT",
+      );
       return `${blocker.ticket.title} ended without completing, so it cannot block ${dependent.ticket.title}`;
     }
-    if (await allowing(block(t, blocker.ticket.ticketId, dependent.ticket.ticketId), "CYCLE")) stats.linked += 1;
+    if (
+      await allowing(
+        block(t, blocker.ticket.ticketId, dependent.ticket.ticketId),
+        "CYCLE",
+      )
+    )
+      stats.linked += 1;
     else stats.cycles += 1;
     return `${blocker.ticket.title} blocks ${dependent.ticket.title}`;
   }
@@ -1456,22 +2634,35 @@ async function randomStep(t: T, next: () => number, snap: readonly TicketDetail[
     return `unlink a blocker of ${target.ticket.title}`;
   }
   if (roll < 0.55) {
-    const free = (view: TicketDetail) => view.ticket.category === "unstarted" && (!wantFree || view.ticket.openBlockers === 0);
-    const target = pick(snap, next, free) ?? pick(snap, next, (view) => view.ticket.category === "unstarted");
+    const free = (view: TicketDetail) =>
+      view.ticket.category === "unstarted" &&
+      (!wantFree || view.ticket.openBlockers === 0);
+    const target =
+      pick(snap, next, free) ??
+      pick(snap, next, (view) => view.ticket.category === "unstarted");
     if (!target) return "skip claim";
-    const { ticketId, title, openBlockers } = target.ticket;
-    const result = await t.run((ctx) => lab.claim(ctx, { ticketId, actor: A }));
-    expect(result.ok, `claim of ${title} with ${openBlockers} open blockers`).toBe(openBlockers === 0);
+    const { openBlockers, ticketId, title } = target.ticket;
+    const result = await t.run((ctx) => lab.claim(ctx, { actor: A, ticketId }));
+    expect(
+      result.ok,
+      `claim of ${title} with ${openBlockers} open blockers`,
+    ).toBe(openBlockers === 0);
     if (result.ok) stats.claimed += 1;
     else stats.refused += 1;
     return `claim ${title}`;
   }
   if (roll < 0.75) {
-    const target = pick(snap, next, (view) => view.ticket.category === "started");
+    const target = pick(
+      snap,
+      next,
+      (view) => view.ticket.category === "started",
+    );
     if (!target) return "skip resolve";
-    const { ticketId, title, claimSeq } = target.ticket;
+    const { claimSeq, ticketId, title } = target.ticket;
     const resolution = next() < 0.75 ? "completed" : "failed";
-    await t.run((ctx) => lab.resolve(ctx, { ticketId, actor: A, claimSeq, resolution }));
+    await t.run((ctx) =>
+      lab.resolve(ctx, { actor: A, claimSeq, resolution, ticketId }),
+    );
     if (resolution === "completed") stats.completed += 1;
     else stats.failed += 1;
     return `resolve ${title} as ${resolution}`;
@@ -1479,31 +2670,46 @@ async function randomStep(t: T, next: () => number, snap: readonly TicketDetail[
   if (roll < 0.82) {
     const target = pick(snap, next, (view) => !isEnded(view));
     if (!target) return "skip cancel";
-    await t.run((ctx) => lab.cancel(ctx, { ticketId: target.ticket.ticketId, actor: LEAD }));
+    await t.run((ctx) =>
+      lab.cancel(ctx, { actor: LEAD, ticketId: target.ticket.ticketId }),
+    );
     stats.canceled += 1;
     return `cancel ${target.ticket.title}`;
   }
   const target = pick(snap, next, isEnded);
   if (!target) return "skip reopen";
-  await t.run((ctx) => lab.reopen(ctx, { ticketId: target.ticket.ticketId, actor: LEAD }));
+  await t.run((ctx) =>
+    lab.reopen(ctx, { actor: LEAD, ticketId: target.ticket.ticketId }),
+  );
   stats.reopened += 1;
   return `reopen ${target.ticket.title}`;
 }
 
 describe("the blocker counter never drifts from the links", () => {
-  test.each([20261127, 7, 424242])(
+  test.each([20_261_127, 7, 424_242])(
     "after every step of a random series of links, unlinks, resolves, cancels and reopens (seed %i)",
     async (seed) => {
       const t = await ready();
       const next = lcg(seed);
       const ids: string[] = [];
-      for (let index = 0; index < 8; index += 1) ids.push(await openProj(t, `p${index}`));
-      const stats: Stats = { linked: 0, cycles: 0, unlinked: 0, claimed: 0, refused: 0, completed: 0, failed: 0, canceled: 0, reopened: 0 };
+      for (const index of Array.from({ length: 8 }).keys())
+        ids.push(await openProj(t, `p${index}`));
+      const stats: Stats = {
+        canceled: 0,
+        claimed: 0,
+        completed: 0,
+        cycles: 0,
+        failed: 0,
+        linked: 0,
+        refused: 0,
+        reopened: 0,
+        unlinked: 0,
+      };
 
       let snap = await snapshot(t, ids);
       expect(drift(snap)).toEqual([]);
-      for (let step = 1; step <= 160; step += 1) {
-        const did = await randomStep(t, next, snap, stats);
+      for (const step of Array.from({ length: 160 }, (_, index) => index + 1)) {
+        const did = await randomStep(t, next, { snap, stats });
         snap = await snapshot(t, ids);
         expect(drift(snap), `after step ${step}: ${did}`).toEqual([]);
       }

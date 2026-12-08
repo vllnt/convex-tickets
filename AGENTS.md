@@ -130,6 +130,13 @@ specs/active/              # the design this package is built from
 - Never write local paths, private host names or private repo names in docs or
   code. `scripts/privacy-denylist.sh` enforces this in CI.
 
+## Foundation
+
+This package follows @vllnt/typescript and @vllnt/eslint-config strictly. Never turn off a tsconfig flag, add a
+local rule override or ignore, or use an inline eslint config to get green. A disable comment is for one line, names
+the rule and gives a reason (`// eslint-disable-next-line <rule> -- <why>`). If a rule is wrong, fix it in
+@vllnt/eslint-config. `pnpm lint` and `pnpm typecheck` pass with zero warnings.
+
 ## Generated code
 
 - Every `**/_generated/**` file is owned exclusively by Convex CLI codegen.
@@ -149,7 +156,7 @@ pnpm test:coverage
 ```
 
 `pnpm test` also runs `pnpm test:package`, which checks what the npm tarball
-ships, then checks the docs (`scripts/check-docs.mjs`: README sections and
+ships, then checks the docs (`scripts/check-documentation.mjs`: README sections and
 order, every export and error code documented, README and `docs/API.md` examples
 type-checked against the build, the Links section, footer and `llms.txt`
 Ecosystem block exact), then builds, packs and installs it in a clean project

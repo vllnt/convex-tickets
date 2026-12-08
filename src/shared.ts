@@ -1,21 +1,32 @@
-import { ConvexError, v } from "convex/values";
 import type { Infer } from "convex/values";
-
+import { ConvexError, v } from "convex/values";
 
 /** The six fixed status categories. Rules read the category, never the state name. */
-export const CATEGORIES = ["backlog", "unstarted", "started", "waiting", "done", "canceled"] as const;
+export const CATEGORIES = [
+  "backlog",
+  "unstarted",
+  "started",
+  "waiting",
+  "done",
+  "canceled",
+] as const;
 /** A status category: one of `CATEGORIES`. */
 export type Category = (typeof CATEGORIES)[number];
 
 /** Categories a ticket can still move in. `done` and `canceled` are the end. */
-export const ACTIVE_CATEGORIES = ["backlog", "unstarted", "started", "waiting"] as const;
+export const ACTIVE_CATEGORIES = [
+  "backlog",
+  "unstarted",
+  "started",
+  "waiting",
+] as const;
 
 /** The kinds of party that can act on a ticket. */
 export const PARTY_KINDS = ["human", "agent", "system"] as const;
 /** A party kind: one of `PARTY_KINDS`. */
 export type PartyKind = (typeof PARTY_KINDS)[number];
 
-/** How a ticket can end when it is resolved. Only `completed` clears a blocker. */
+/** How a resolved ticket can end. Only `completed` clears a blocker. */
 export const RESOLUTIONS = ["completed", "failed", "rejected"] as const;
 /** A resolution: one of `RESOLUTIONS`. */
 export type Resolution = (typeof RESOLUTIONS)[number];
@@ -25,7 +36,7 @@ export const WAITING_ON = ["requester", "blockers", "external"] as const;
 /** A waiting reason: one of `WAITING_ON`. */
 export type WaitingOn = (typeof WAITING_ON)[number];
 
-/** What a waiting state may declare it is for. `external` covers blockers and outside waits. */
+/** What a waiting state may declare as its target. `external` covers blockers and outside waits. */
 export const WAIT_TARGETS = ["requester", "external"] as const;
 /** A wait target a state may declare: one of `WAIT_TARGETS`. */
 export type WaitTarget = (typeof WAIT_TARGETS)[number];
@@ -41,7 +52,12 @@ export const MESSAGE_KINDS = ["message", "input_request", "system"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 /** The ways a ticket can be linked: to another ticket, or to an outside thing (`ref`). */
-export const LINK_RELATIONS = ["blocks", "duplicates", "relates", "ref"] as const;
+export const LINK_RELATIONS = [
+  "blocks",
+  "duplicates",
+  "relates",
+  "ref",
+] as const;
 /** A link relation: one of `LINK_RELATIONS`. */
 export type LinkRelation = (typeof LINK_RELATIONS)[number];
 
@@ -76,45 +92,109 @@ export const TRANSITION_TYPES = [
 /** A transition type: one of `TRANSITION_TYPES`. */
 export type TransitionType = (typeof TRANSITION_TYPES)[number];
 
-/** The party the component acts as for timers and automatic cascades. */
-export const SYSTEM_PARTY = { ref: "system:tickets", kind: "system" } as const;
+/**
+ * `value` rebuilt with its keys in `keys` order, for objects whose key order
+ * callers can see (`Object.keys`, JSON). `keys` must list every key of `value`;
+ * a key `value` leaves out stays out.
+ */
+export function inOrder<
+  T extends object,
+  const TKeys extends readonly (keyof T & string)[],
+>(
+  value: T,
+  keys: TKeys &
+    ([Exclude<keyof T, TKeys[number]>] extends [never] ? unknown : never),
+): T {
+  return Object.fromEntries(
+    keys.filter((key) => key in value).map((key) => [key, value[key]]),
+  ) as T;
+}
 
+/** `T` with every property that can be `undefined` made optional instead. */
+export type DefinedProps<T> = {
+  [K in keyof T as undefined extends T[K] ? never : K]: T[K];
+} & {
+  [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<
+    T[K],
+    undefined
+  >;
+};
+
+/** A copy of `value` without its `undefined` properties, in the same key order. */
+export function definedProps<const T extends object>(
+  value: T,
+): DefinedProps<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter((entry) => entry[1] !== undefined),
+  ) as DefinedProps<T>;
+}
+
+/** The party the component acts as for timers and automatic cascades. */
+// eslint-disable-next-line perfectionist/sort-objects -- exported constant; callers see its keys in main's order (Object.keys, JSON)
+export const SYSTEM_PARTY = { ref: "system:tickets", kind: "system" } as const;
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
 /** The five states a queue gets when it declares none. */
 export const DEFAULT_STATES = [
+  // eslint-disable-next-line perfectionist/sort-objects -- exported constant; callers see its keys in main's order (Object.keys, JSON)
   { name: "open", category: "unstarted" },
+  // eslint-disable-next-line perfectionist/sort-objects -- exported constant; callers see its keys in main's order (Object.keys, JSON)
   { name: "working", category: "started" },
+  // eslint-disable-next-line perfectionist/sort-objects -- exported constant; callers see its keys in main's order (Object.keys, JSON)
   { name: "waiting", category: "waiting" },
+  // eslint-disable-next-line perfectionist/sort-objects -- exported constant; callers see its keys in main's order (Object.keys, JSON)
   { name: "resolved", category: "done" },
+  // eslint-disable-next-line perfectionist/sort-objects -- exported constant; callers see its keys in main's order (Object.keys, JSON)
   { name: "canceled", category: "canceled" },
 ] as const;
 /** The name of one of the five `DEFAULT_STATES`. */
 export type DefaultStateName = (typeof DEFAULT_STATES)[number]["name"];
 
 /** Queue policy defaults. All are starting guesses (see Defaults in docs/API.md). */
-export const DEFAULT_POLICY = {
-  leaseMs: 5 * MINUTE,
-  reopenWindowMs: 7 * DAY,
-  maxHops: 6,
-  maxReturns: 3,
-  maxMessages: 200,
-  maxOpenPerRequester: 50,
-} as const;
+export const DEFAULT_POLICY = inOrder(
+  {
+    leaseMs: 5 * MINUTE,
+    maxHops: 6,
+    maxMessages: 200,
+    maxOpenPerRequester: 50,
+    maxReturns: 3,
+    reopenWindowMs: 7 * DAY,
+  } as const,
+  [
+    "leaseMs",
+    "reopenWindowMs",
+    "maxHops",
+    "maxReturns",
+    "maxMessages",
+    "maxOpenPerRequester",
+  ],
+);
 
 /** Mount-wide limits. Every one is configurable through `sync`. */
-export const DEFAULT_LIMITS = {
-  maxBodyChars: 20_000,
-  maxStringChars: 1_000,
-  maxFields: 50,
-  maxBlockers: 20,
-  maxBlocked: 100,
-  maxGraphWalk: 200,
-  opensPerMinute: 30,
-  messagesPerMinute: 120,
-} as const;
+export const DEFAULT_LIMITS = inOrder(
+  {
+    maxBlocked: 100,
+    maxBlockers: 20,
+    maxBodyChars: 20_000,
+    maxFields: 50,
+    maxGraphWalk: 200,
+    maxStringChars: 1000,
+    messagesPerMinute: 120,
+    opensPerMinute: 30,
+  } as const,
+  [
+    "maxBodyChars",
+    "maxStringChars",
+    "maxFields",
+    "maxBlockers",
+    "maxBlocked",
+    "maxGraphWalk",
+    "opensPerMinute",
+    "messagesPerMinute",
+  ],
+);
 /** Mount-wide limits as numbers, with the same keys as `DEFAULT_LIMITS`. */
 export type Limits = { [K in keyof typeof DEFAULT_LIMITS]: number };
 
@@ -123,7 +203,10 @@ export type Limits = { [K in keyof typeof DEFAULT_LIMITS]: number };
  * the ceiling, so lowering a limit later never hides links that already exist;
  * the limit itself only gates new links.
  */
-export const LIMIT_CEILINGS = { maxBlockers: 20, maxBlocked: 100, maxGraphWalk: 200 } as const;
+export const LIMIT_CEILINGS = inOrder(
+  { maxBlocked: 100, maxBlockers: 20, maxGraphWalk: 200 } as const,
+  ["maxBlockers", "maxBlocked", "maxGraphWalk"],
+);
 
 /** Lowest priority number, the most urgent. */
 export const PRIORITY_MIN = 0;
@@ -131,7 +214,6 @@ export const PRIORITY_MIN = 0;
 export const PRIORITY_MAX = 4;
 /** The priority a ticket gets when `open` is given none. */
 export const DEFAULT_PRIORITY = 2;
-
 
 /** Convex validator for a `Category`. */
 export const categoryValidator = v.union(
@@ -215,7 +297,12 @@ export const transitionTypeValidator = v.union(
 );
 
 /** A field value: string, number, boolean or null. No nested data. */
-export const scalarValidator = v.union(v.string(), v.number(), v.boolean(), v.null());
+export const scalarValidator = v.union(
+  v.string(),
+  v.number(),
+  v.boolean(),
+  v.null(),
+);
 /** Ticket fields and results: a flat record of scalars. Checked against the queue at runtime. */
 export const scalarRecordValidator = v.record(v.string(), scalarValidator);
 /** A field value: a string, a number, a boolean or null. */
@@ -224,7 +311,10 @@ export type Scalar = Infer<typeof scalarValidator>;
 export type ScalarRecord = Infer<typeof scalarRecordValidator>;
 
 /** Anyone who acts on a ticket. `ref` is opaque; `kind` is a display hint the component never branches on. */
-export const partyValidator = v.object({ ref: v.string(), kind: partyKindValidator });
+export const partyValidator = v.object(
+  // eslint-disable-next-line perfectionist/sort-objects -- exported validator; callers see its fields in main's order (Object.keys, JSON)
+  { ref: v.string(), kind: partyKindValidator },
+);
 /** A party: its opaque `ref` and its `kind`. */
 export type Party = Infer<typeof partyValidator>;
 
@@ -232,32 +322,54 @@ export type Party = Infer<typeof partyValidator>;
  * The event the component schedules on the host's `onEvent` function after every
  * transition. Carries no message bodies and no fields: call `get` for those.
  */
-export const ticketEvent = {
-  ticketId: v.string(),
-  seq: v.number(),
-  type: transitionTypeValidator,
-  queue: v.string(),
-  state: v.string(),
-  category: categoryValidator,
-  fromQueue: v.optional(v.string()),
-  fromState: v.optional(v.string()),
-  fromCategory: v.optional(categoryValidator),
-  waitingOn: v.optional(waitingOnValidator),
-  blocked: v.boolean(),
-  openBlockers: v.number(),
-  priority: v.number(),
-  requesterRef: v.string(),
-  assigneeRef: v.optional(v.string()),
-  claimSeq: v.number(),
-  actor: partyValidator,
-  reason: v.optional(v.string()),
-  at: v.number(),
-};
+export const ticketEvent = inOrder(
+  {
+    actor: partyValidator,
+    assigneeRef: v.optional(v.string()),
+    at: v.number(),
+    blocked: v.boolean(),
+    category: categoryValidator,
+    claimSeq: v.number(),
+    fromCategory: v.optional(categoryValidator),
+    fromQueue: v.optional(v.string()),
+    fromState: v.optional(v.string()),
+    openBlockers: v.number(),
+    priority: v.number(),
+    queue: v.string(),
+    reason: v.optional(v.string()),
+    requesterRef: v.string(),
+    seq: v.number(),
+    state: v.string(),
+    ticketId: v.string(),
+    type: transitionTypeValidator,
+    waitingOn: v.optional(waitingOnValidator),
+  },
+  [
+    "ticketId",
+    "seq",
+    "type",
+    "queue",
+    "state",
+    "category",
+    "fromQueue",
+    "fromState",
+    "fromCategory",
+    "waitingOn",
+    "blocked",
+    "openBlockers",
+    "priority",
+    "requesterRef",
+    "assigneeRef",
+    "claimSeq",
+    "actor",
+    "reason",
+    "at",
+  ],
+);
 /** Convex validator for the whole `ticketEvent` object, for the host's `onEvent` args. */
 export const ticketEventValidator = v.object(ticketEvent);
 /** The event the component schedules on the host's `onEvent` function after every transition. */
 export type TicketEvent = Infer<typeof ticketEventValidator>;
-
 
 /** Every code a coded tickets error can carry. */
 export const ERROR_CODES = [
@@ -298,7 +410,11 @@ export const ERROR_CODES = [
 export type TicketsErrorCode = (typeof ERROR_CODES)[number];
 
 /** The data of every coded error. `retryAt` is set on `RATE_LIMITED`: when a retry may succeed (epoch ms). */
-export type TicketsErrorData = { code: TicketsErrorCode; message: string; retryAt?: number };
+export type TicketsErrorData = {
+  code: TicketsErrorCode;
+  message: string;
+  retryAt?: number;
+};
 
 /**
  * Build the coded error every component function throws.
@@ -338,6 +454,9 @@ export function isTicketsError(
 ): error is ConvexError<TicketsErrorData> {
   if (!(error instanceof ConvexError)) return false;
   const data: unknown = error.data;
-  if (typeof data !== "object" || data === null || !("code" in data)) return false;
-  return typeof data.code === "string" && (code === undefined || data.code === code);
+  if (typeof data !== "object" || data === null || !("code" in data))
+    return false;
+  return (
+    typeof data.code === "string" && (code === undefined || data.code === code)
+  );
 }

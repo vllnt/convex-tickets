@@ -1,8 +1,18 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import console from "node:console";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
+
 import ts from "typescript";
 
 // Install the packed tarball in a clean pnpm project outside the repo, as a
@@ -13,14 +23,36 @@ import ts from "typescript";
 // clone and never packs a stale build. One install; no test runner.
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const NAME = pkg.name;
+/**
+ * @typedef {{
+ *   devDependencies: Record<string, string>,
+ *   exports: Record<string, unknown>,
+ *   name: string,
+ *   packageManager?: string,
+ *   pnpm?: unknown,
+ *   version: string,
+ * }} PackageJson
+ */
+/** @type {PackageJson} */
+const package_ = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+const NAME = package_.name;
 
-// Pin each tool to the exact version the repo's lockfile installed.
+/**
+ * Pin a tool to the exact version the repo's lockfile installed.
+ *
+ * @param {string} name devDependency name
+ * @returns {string} the spec for the consumer's package.json
+ */
 function pin(name) {
-  const spec = pkg.devDependencies[name];
-  const { version } = JSON.parse(readFileSync(join(ROOT, "node_modules", name, "package.json"), "utf8"));
-  return spec.startsWith("npm:") ? spec.replace(/@[^@/]+$/, `@${version}`) : version;
+  const spec = package_.devDependencies[name];
+  if (spec === undefined) throw new Error(`${name} is not a devDependency`);
+  /** @type {{ version: string }} */
+  const { version } = JSON.parse(
+    readFileSync(join(ROOT, "node_modules", name, "package.json"), "utf8"),
+  );
+  return spec.startsWith("npm:")
+    ? spec.replace(/@[^@/]+$/, `@${version}`)
+    : version;
 }
 
 // Runtime entry points. `./_generated/component(.js)` export types only, and
@@ -36,7 +68,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const installed = createRequire(import.meta.url)("${NAME}/package.json");
-assert.equal(installed.version, "${pkg.version}", "installed package.json version");
+assert.equal(installed.version, "${package_.version}", "installed package.json version");
 
 const modules = {
   ".": await import("${NAME}"),
@@ -321,135 +353,226 @@ export function setupTest() {
 // The compiler options `npx convex dev` writes to convex/tsconfig.json, plus
 // noUnusedLocals so every imported export must be used.
 const COMPILER_OPTIONS = {
-  strict: true,
-  noUnusedLocals: true,
-  target: "ESNext",
+  forceConsistentCasingInFileNames: true,
+  isolatedModules: true,
   lib: ["ES2023", "dom"],
   module: "ESNext",
   moduleResolution: "Bundler",
-  isolatedModules: true,
-  forceConsistentCasingInFileNames: true,
-  skipLibCheck: true,
   noEmit: true,
+  noUnusedLocals: true,
+  skipLibCheck: true,
+  strict: true,
+  target: "ESNext",
 };
 
 // Every `exports` subpath must be imported, resolved or type-checked above.
 const specifier = new RegExp(`["']${NAME}(/[^"']+)?["']`, "g");
-const covered = new Set([...(RUNTIME + CONSUMER).matchAll(specifier)].map(([, sub]) => (sub ? `.${sub}` : ".")));
-const exported = new Set(Object.keys(pkg.exports));
+const covered = new Set(
+  [...(RUNTIME + CONSUMER).matchAll(specifier)].map(([, sub]) =>
+    sub ? `.${sub}` : ".",
+  ),
+);
+const exported = new Set(Object.keys(package_.exports));
 const gaps = [
-  ...[...exported].filter((sub) => !covered.has(sub)).map((sub) => `exports subpath ${sub} is not covered`),
-  ...[...covered].filter((sub) => !exported.has(sub)).map((sub) => `${sub} is covered but not in exports`),
+  ...[...exported]
+    .filter((sub) => !covered.has(sub))
+    .map((sub) => `exports subpath ${sub} is not covered`),
+  ...[...covered]
+    .filter((sub) => !exported.has(sub))
+    .map((sub) => `${sub} is covered but not in exports`),
 ];
 
+/**
+ * @param {ts.ImportDeclaration} statement an import of the consumer
+ * @returns {Set<string>} the names it imports; `default` for a default import
+ */
+function importedNames(statement) {
+  /** @type {Set<string>} */
+  const imported = new Set();
+  const clause = statement.importClause;
+  if (clause?.name) imported.add("default");
+  if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+    clause.namedBindings.elements.forEach((element) => {
+      imported.add((element.propertyName ?? element.name).text);
+    });
+  }
+  return imported;
+}
+
+/**
+ * @param {ts.TypeChecker} checker consumer type checker
+ * @param {ts.Symbol} symbol an export
+ * @returns {boolean} true when the export has a runtime value
+ */
+function isValueExport(checker, symbol) {
+  const target =
+    symbol.flags & ts.SymbolFlags.Alias
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  return (target.flags & ts.SymbolFlags.Value) !== 0;
+}
+
+/**
+ * @param {ts.TypeChecker} checker consumer type checker
+ * @param {ts.ImportDeclaration} statement an import of the consumer
+ * @param {Record<string, string[]>} runtimeKeys runtime export names by subpath
+ * @returns {string[]} the gaps of this import when it reads the package
+ */
+function importGaps(checker, statement, runtimeKeys) {
+  const specifierNode = statement.moduleSpecifier;
+  if (!ts.isStringLiteral(specifierNode)) return [];
+  const from = specifierNode.text;
+  if (from !== NAME && !from.startsWith(`${NAME}/`)) return [];
+  const sub = from === NAME ? "." : `.${from.slice(NAME.length)}`;
+  const imported = importedNames(statement);
+  const moduleSymbol = checker.getSymbolAtLocation(specifierNode);
+  if (!moduleSymbol) return [`${from} does not resolve for the type checker`];
+  const exports = checker.getExportsOfModule(moduleSymbol);
+  const unused = exports
+    .filter((symbol) => !imported.has(symbol.name))
+    .map(
+      (symbol) =>
+        `${from} exports ${symbol.name}, which the consumer does not use`,
+    );
+  const keys = runtimeKeys[sub];
+  if (!keys) return unused;
+  const missing = exports
+    .filter(
+      (symbol) => isValueExport(checker, symbol) && !keys.includes(symbol.name),
+    )
+    .map((symbol) => `${from}: ${symbol.name} is typed but missing at runtime`);
+  return [...unused, ...missing];
+}
+
 // Every export of every entry point the consumer imports must be imported by
-// name (tsc's noUnusedLocals then proves it is used), and every value export
-// of a runtime entry point must exist at runtime.
-function exportGaps(dir, runtimeKeys) {
-  const file = join(dir, "consumer.ts");
-  const { options } = ts.convertCompilerOptionsFromJson(COMPILER_OPTIONS, dir);
+// name (tsc's noUnusedLocals then proves each one is used), and every value
+// export of a runtime entry point must exist at runtime.
+/**
+ * @param {string} directory consumer project
+ * @param {Record<string, string[]>} runtimeKeys runtime export names by subpath
+ * @returns {string[]} every gap
+ */
+function exportGaps(directory, runtimeKeys) {
+  const file = join(directory, "consumer.ts");
+  const { options } = ts.convertCompilerOptionsFromJson(
+    COMPILER_OPTIONS,
+    directory,
+  );
   const program = ts.createProgram([file], options);
   const checker = program.getTypeChecker();
-  const found = [];
-  for (const statement of program.getSourceFile(file).statements) {
-    if (!ts.isImportDeclaration(statement)) continue;
-    const from = statement.moduleSpecifier.text;
-    if (from !== NAME && !from.startsWith(`${NAME}/`)) continue;
-    const sub = from === NAME ? "." : `.${from.slice(NAME.length)}`;
-    const imported = new Set();
-    const clause = statement.importClause;
-    if (clause?.name) imported.add("default");
-    if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-      for (const element of clause.namedBindings.elements) imported.add((element.propertyName ?? element.name).text);
-    }
-    const moduleSymbol = checker.getSymbolAtLocation(statement.moduleSpecifier);
-    if (!moduleSymbol) {
-      found.push(`${from} does not resolve for the type checker`);
-      continue;
-    }
-    const exports = checker.getExportsOfModule(moduleSymbol);
-    for (const symbol of exports) {
-      if (!imported.has(symbol.name)) found.push(`${from} exports ${symbol.name}, which the consumer does not use`);
-    }
-    if (runtimeKeys[sub]) {
-      const values = exports.filter((symbol) => {
-        const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-        return (target.flags & ts.SymbolFlags.Value) !== 0;
-      });
-      for (const symbol of values) {
-        if (!runtimeKeys[sub].includes(symbol.name)) found.push(`${from}: ${symbol.name} is typed but missing at runtime`);
-      }
-    }
-  }
-  return found;
+  return (program.getSourceFile(file)?.statements ?? [])
+    .filter((statement) => ts.isImportDeclaration(statement))
+    .flatMap((statement) => importGaps(checker, statement, runtimeKeys));
 }
 
-if (gaps.length > 0) {
-  for (const gap of gaps) console.error(`FAIL consumer: ${gap}`);
-  process.exit(1);
-}
-
-const dir = mkdtempSync(join(tmpdir(), "consumer-"));
 let step = "build";
-try {
-  rmSync(join(ROOT, "dist"), { recursive: true, force: true });
-  execFileSync(join(ROOT, "node_modules/.bin/tsc"), ["--project", "tsconfig.build.json"], {
-    cwd: ROOT,
-    stdio: "inherit",
+if (gaps.length > 0) {
+  gaps.forEach((gap) => {
+    console.error(`FAIL consumer: ${gap}`);
   });
-  step = "pnpm pack";
-  execFileSync("pnpm", ["pack", "--pack-destination", dir], { cwd: ROOT, stdio: "ignore" });
-  const tarball = readdirSync(dir).find((file) => file.endsWith(".tgz"));
-
-  step = "pnpm install";
-  const manifest = {
-    name: "consumer",
-    private: true,
-    type: "module",
-    // The repo's pnpm, so the release-age setting is read as in the repo.
-    packageManager: pkg.packageManager,
-    dependencies: { [NAME]: `file:./${tarball}`, convex: pin("convex") },
-    devDependencies: {
-      "convex-test": pin("convex-test"),
-      // The `tsc` that `pnpm build` and `pnpm typecheck` run.
-      typescript: pin("@typescript/native"),
-      vite: pin("vite"),
-    },
-    // Same override and build-script policy as the repo.
-    pnpm: pkg.pnpm,
-  };
-  writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, null, 2));
-  // Same release-age policy: pnpm 10 reads it only from pnpm-workspace.yaml.
-  copyFileSync(join(ROOT, "pnpm-workspace.yaml"), join(dir, "pnpm-workspace.yaml"));
-  execFileSync("pnpm", ["install", "--no-frozen-lockfile", "--loglevel=error"], { cwd: dir, stdio: "inherit" });
-
-  step = "runtime import";
-  writeFileSync(join(dir, "runtime.mjs"), RUNTIME);
-  const runtimeKeys = JSON.parse(
-    execFileSync(process.execPath, ["runtime.mjs"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }),
-  );
-
-  step = "type-check";
-  writeFileSync(join(dir, "consumer.ts"), CONSUMER);
-  writeFileSync(
-    join(dir, "tsconfig.json"),
-    JSON.stringify({ compilerOptions: COMPILER_OPTIONS, include: ["consumer.ts"] }, null, 2),
-  );
-  execFileSync(join(dir, "node_modules/.bin/tsc"), ["--project", "tsconfig.json"], { cwd: dir, stdio: "inherit" });
-
-  step = "export coverage";
-  const missing = exportGaps(dir, runtimeKeys);
-  if (missing.length > 0) {
-    for (const gap of missing) console.error(`FAIL consumer: ${gap}`);
-    throw new Error(`${missing.length} export(s) not covered`);
-  }
-} catch (error) {
-  console.error(`FAIL consumer: ${step} failed in a clean project with the packed tarball`);
-  console.error(`      ${String(error.message).split("\n")[0]}`);
   process.exitCode = 1;
-} finally {
-  rmSync(dir, { recursive: true, force: true });
+} else {
+  const directory = mkdtempSync(join(tmpdir(), "consumer-"));
+  try {
+    rmSync(join(ROOT, "dist"), { force: true, recursive: true });
+    execFileSync(
+      join(ROOT, "node_modules/.bin/tsc"),
+      ["--project", "tsconfig.build.json"],
+      {
+        cwd: ROOT,
+        stdio: "inherit",
+      },
+    );
+    step = "pnpm pack";
+    execFileSync("pnpm", ["pack", "--pack-destination", directory], {
+      cwd: ROOT,
+      stdio: "ignore",
+    });
+    const tarball = readdirSync(directory).find((file) =>
+      file.endsWith(".tgz"),
+    );
+    if (tarball === undefined) throw new Error("pnpm pack wrote no tarball");
+
+    step = "pnpm install";
+    const manifest = {
+      dependencies: { convex: pin("convex"), [NAME]: `file:./${tarball}` },
+      devDependencies: {
+        "convex-test": pin("convex-test"),
+        // The `tsc` that `pnpm build` and `pnpm typecheck` run.
+        typescript: pin("@typescript/native"),
+        vite: pin("vite"),
+      },
+      name: "consumer",
+      // The repo's pnpm, so the release-age setting is read as in the repo.
+      packageManager: package_.packageManager,
+      // Same override and build-script policy as the repo.
+      pnpm: package_.pnpm,
+      private: true,
+      type: "module",
+    };
+    writeFileSync(
+      join(directory, "package.json"),
+      JSON.stringify(manifest, undefined, 2),
+    );
+    // Same release-age policy: pnpm 10 reads it only from pnpm-workspace.yaml.
+    copyFileSync(
+      join(ROOT, "pnpm-workspace.yaml"),
+      join(directory, "pnpm-workspace.yaml"),
+    );
+    execFileSync(
+      "pnpm",
+      ["install", "--no-frozen-lockfile", "--loglevel=error"],
+      { cwd: directory, stdio: "inherit" },
+    );
+
+    step = "runtime import";
+    writeFileSync(join(directory, "runtime.mjs"), RUNTIME);
+    /** @type {Record<string, string[]>} */
+    const runtimeKeys = JSON.parse(
+      execFileSync(process.execPath, ["runtime.mjs"], {
+        cwd: directory,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "inherit"],
+      }),
+    );
+
+    step = "type-check";
+    writeFileSync(join(directory, "consumer.ts"), CONSUMER);
+    writeFileSync(
+      join(directory, "tsconfig.json"),
+      JSON.stringify(
+        { compilerOptions: COMPILER_OPTIONS, include: ["consumer.ts"] },
+        undefined,
+        2,
+      ),
+    );
+    execFileSync(
+      join(directory, "node_modules/.bin/tsc"),
+      ["--project", "tsconfig.json"],
+      { cwd: directory, stdio: "inherit" },
+    );
+
+    step = "export coverage";
+    const missing = exportGaps(directory, runtimeKeys);
+    if (missing.length > 0) {
+      missing.forEach((gap) => {
+        console.error(`FAIL consumer: ${gap}`);
+      });
+      throw new Error(`${String(missing.length)} export(s) not covered`);
+    }
+  } catch (error) {
+    console.error(
+      `FAIL consumer: ${step} failed in a clean project with the packed tarball`,
+    );
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`      ${message.split("\n")[0] ?? ""}`);
+    process.exitCode = 1;
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
 }
 if (process.exitCode !== 1) {
-  console.log("OK    consumer: packed tarball installs, imports, type-checks and uses every export in a clean project");
+  console.info(
+    "OK    consumer: packed tarball installs, imports, type-checks and uses every export in a clean project",
+  );
 }

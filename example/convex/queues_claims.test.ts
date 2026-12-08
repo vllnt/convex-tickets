@@ -1,12 +1,7 @@
 /// <reference types="vite/client" />
 import type { FunctionArgs } from "convex/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import {
-  Tickets,
-  defineQueue,
-  isTicketsError,
-  toQueueDef,
-} from "../../src/client/index.js";
+
 import type {
   FieldsSpec,
   Limits,
@@ -17,24 +12,34 @@ import type {
   TicketsErrorCode,
   TicketsErrorData,
 } from "../../src/client/index.js";
+import {
+  defineQueue,
+  isTicketsError,
+  Tickets,
+  // eslint-disable-next-line unicorn/prevent-abbreviations -- toQueueDef is the published name from the package entry
+  toQueueDef,
+} from "../../src/client/index.js";
 import { deskQueue } from "../../src/client/presets.js";
+import { definedProps, inOrder } from "../../src/shared.js";
+
 import { components, internal } from "./_generated/api.js";
+import type { T } from "./harness_helper.js";
 import {
   A,
   B,
   C,
   DAY,
-  LEAD,
-  MINUTE,
-  REQ,
   drain,
   events,
   expectCode,
   lab,
+  LEAD,
+  MINUTE,
+  REQ,
   setup,
   syncLab,
-} from "./harness.helper.js";
-import type { T } from "./harness.helper.js";
+  times,
+} from "./harness_helper.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -45,15 +50,18 @@ const queries = components.tickets.queries;
 type SyncQueue = FunctionArgs<typeof mutations.sync>["queues"][number];
 type OpenArgs = FunctionArgs<typeof mutations.open>;
 type ProjState =
-  "backlog" | "todo" | "in_progress" | "in_review" | "done" | "canceled";
+  "backlog" | "canceled" | "done" | "in_progress" | "in_review" | "todo";
 
 const SYSTEM_REF = "system:tickets";
 
-function mount<Q extends QueueMap>(queues: Q, limits?: Partial<Limits>) {
+function mount<TQueues extends QueueMap>(
+  queues: TQueues,
+  limits?: Partial<Limits>,
+) {
   return new Tickets(components.tickets, {
+    ...definedProps({ limits }),
+    onEvent: internal.internal_mutations.recordOnly,
     queues,
-    onEvent: internal.hooks.recordOnly,
-    limits,
   });
 }
 
@@ -63,7 +71,9 @@ async function ready(): Promise<T> {
   return t;
 }
 
-async function readyWith<Q extends QueueMap>(client: Tickets<Q>): Promise<T> {
+async function readyWith<TQueues extends QueueMap>(
+  client: Tickets<TQueues>,
+): Promise<T> {
   const t = setup();
   await t.run((ctx) => client.sync(ctx));
   return t;
@@ -76,7 +86,7 @@ async function ticketOf(t: T, ticketId: string) {
 }
 
 async function claimOk(t: T, ticketId: string, actor: Party) {
-  const result = await t.run((ctx) => lab.claim(ctx, { ticketId, actor }));
+  const result = await t.run((ctx) => lab.claim(ctx, { actor, ticketId }));
   if (!result.ok)
     throw new Error(`claim of ${ticketId} lost with ${result.reason}`);
   return result;
@@ -85,8 +95,8 @@ async function claimOk(t: T, ticketId: string, actor: Party) {
 async function transitionsOf(t: T, ticketId: string) {
   const result = await t.run((ctx) =>
     lab.listTransitions(ctx, {
-      ticketId,
       paginationOpts: { cursor: null, numItems: 100 },
+      ticketId,
     }),
   );
   return result.page;
@@ -95,10 +105,7 @@ async function transitionsOf(t: T, ticketId: string) {
 async function ticketsErrorOf(
   promise: Promise<unknown>,
 ): Promise<TicketsErrorData> {
-  const error: unknown = await promise.then(
-    () => undefined,
-    (e: unknown) => e,
-  );
+  const error: unknown = await promise.catch((error_: unknown) => error_);
   if (!isTicketsError(error))
     throw new Error(`expected a tickets error, got ${String(error)}`);
   return error.data;
@@ -109,7 +116,7 @@ function jump(ms: number): void {
   vi.setSystemTime(Date.now() + ms);
 }
 
-/** convex-test pins a function's clock up to a few ms past the fake clock, so compare with a small window. */
+/** convex-test can pin a function's clock slightly past the fake clock, so compare within 100 ms. */
 function expectNear(actual: number | undefined, expected: number): void {
   expect(actual).toBeGreaterThanOrEqual(expected);
   expect(actual).toBeLessThan(expected + 100);
@@ -123,22 +130,28 @@ function missingTicketId(real: string): string {
 const openPeople = (
   t: T,
   title = "job",
-  actor: Party = REQ,
-  priority?: number,
+  { actor = REQ, priority }: { actor?: Party; priority?: number } = {},
 ): Promise<string> =>
-  t.run((ctx) => lab.open(ctx, { queue: "people", actor, title, priority }));
+  t.run((ctx) =>
+    lab.open(ctx, {
+      actor,
+      ...definedProps({ priority }),
+      queue: "people",
+      title,
+    }),
+  );
 
 const openAgent = (t: T, amount = 1, actor: Party = REQ): Promise<string> =>
   t.run((ctx) =>
-    lab.open(ctx, { queue: "agent", actor, title: "job", fields: { amount } }),
+    lab.open(ctx, { actor, fields: { amount }, queue: "agent", title: "job" }),
   );
 
 type ProjOptions = {
-  to?: ProjState;
   actor?: Party;
-  subjectRef?: string;
   parentId?: string;
   priority?: number;
+  subjectRef?: string;
+  to?: ProjState;
 };
 const openProj = (
   t: T,
@@ -147,26 +160,33 @@ const openProj = (
 ): Promise<string> =>
   t.run((ctx) =>
     lab.open(ctx, {
-      queue: "proj",
       actor: options.actor ?? REQ,
+      ...definedProps({
+        parentId: options.parentId,
+        priority: options.priority,
+      }),
+      queue: "proj",
+      ...definedProps({ subjectRef: options.subjectRef }),
       title,
-      to: options.to,
-      subjectRef: options.subjectRef,
-      parentId: options.parentId,
-      priority: options.priority,
+      ...definedProps({ to: options.to }),
     }),
   );
 
-const openRaw = (t: T, args: Partial<OpenArgs> = {}): Promise<string> =>
-  t.run((ctx) =>
-    ctx.runMutation(mutations.open, {
-      queue: "agent",
-      actor: REQ,
-      title: "job",
-      fields: { amount: 1 },
-      ...args,
-    }),
-  );
+const openRaw = (
+  t: T,
+  args: Partial<OpenArgs> = {},
+  without?: "fields",
+): Promise<string> => {
+  const { fields, ...rest } = {
+    actor: REQ,
+    fields: { amount: 1 },
+    queue: "agent",
+    title: "job",
+    ...args,
+  };
+  const sent = without === "fields" ? rest : { ...rest, fields };
+  return t.run((ctx) => ctx.runMutation(mutations.open, sent));
+};
 
 const rawSync = (
   t: T,
@@ -177,7 +197,7 @@ const rawSync = (
 const storedQueue = (t: T, name: string) =>
   t.run((ctx) => ctx.runQuery(queries.getQueue, { name }));
 
-type HolderArgs = { ticketId: string; actor: Party; claimSeq: number };
+type HolderArgs = { actor: Party; claimSeq: number; ticketId: string };
 type HolderWrite = {
   verb: string;
   write: (t: T, args: HolderArgs) => Promise<unknown>;
@@ -236,11 +256,11 @@ describe("sync", () => {
     const t = await ready();
     const queue = await t.run((ctx) => lab.getQueue(ctx, { name: "people" }));
     expect(queue?.states).toEqual([
-      { name: "open", category: "unstarted" },
-      { name: "working", category: "started" },
-      { name: "waiting", category: "waiting" },
-      { name: "resolved", category: "done" },
-      { name: "canceled", category: "canceled" },
+      { category: "unstarted", name: "open" },
+      { category: "started", name: "working" },
+      { category: "waiting", name: "waiting" },
+      { category: "done", name: "resolved" },
+      { category: "canceled", name: "canceled" },
     ]);
   });
 
@@ -248,12 +268,12 @@ describe("sync", () => {
     const t = await ready();
     const desk = await t.run((ctx) => lab.getQueue(ctx, { name: "humans" }));
     expect(desk?.states).toEqual([
-      { name: "new", category: "unstarted" },
-      { name: "open", category: "started" },
-      { name: "pending", category: "waiting", on: "requester" },
-      { name: "on_hold", category: "waiting", on: "external" },
-      { name: "solved", category: "done" },
-      { name: "canceled", category: "canceled" },
+      { category: "unstarted", name: "new" },
+      { category: "started", name: "open" },
+      { category: "waiting", name: "pending", on: "requester" },
+      { category: "waiting", name: "on_hold", on: "external" },
+      { category: "done", name: "solved" },
+      { category: "canceled", name: "canceled" },
     ]);
     const proj = await t.run((ctx) => lab.getQueue(ctx, { name: "proj" }));
     expect(proj?.states.map((s) => `${s.name}:${s.category}`)).toEqual([
@@ -273,11 +293,11 @@ describe("sync", () => {
     const queue = await storedQueue(t, "plain");
     expect(queue?.policy).toEqual({
       leaseMs: 5 * MINUTE,
-      reopenWindowMs: 7 * DAY,
       maxHops: 6,
-      maxReturns: 3,
       maxMessages: 200,
       maxOpenPerRequester: 50,
+      maxReturns: 3,
+      reopenWindowMs: 7 * DAY,
     });
     expect(queue?.schemaVersion).toBe(1);
   });
@@ -289,8 +309,8 @@ describe("sync", () => {
     });
     expect(await t.run((ctx) => v1.sync(ctx))).toEqual({
       created: ["jobs"],
-      updated: [],
       unchanged: [],
+      updated: [],
     });
     const created = await storedQueue(t, "jobs");
     expect(created?.schemaVersion).toBe(1);
@@ -298,8 +318,8 @@ describe("sync", () => {
     vi.advanceTimersByTime(1000);
     expect(await t.run((ctx) => v1.sync(ctx))).toEqual({
       created: [],
-      updated: [],
       unchanged: ["jobs"],
+      updated: [],
     });
     const same = await storedQueue(t, "jobs");
     expect(same?.schemaVersion).toBe(1);
@@ -313,8 +333,8 @@ describe("sync", () => {
     });
     expect(await t.run((ctx) => v2.sync(ctx))).toEqual({
       created: [],
-      updated: ["jobs"],
       unchanged: [],
+      updated: ["jobs"],
     });
     const changed = await storedQueue(t, "jobs");
     expect(changed?.schemaVersion).toBe(2);
@@ -323,38 +343,47 @@ describe("sync", () => {
 
     expect(await t.run((ctx) => v2.sync(ctx))).toEqual({
       created: [],
-      updated: [],
       unchanged: ["jobs"],
+      updated: [],
     });
-    expect((await storedQueue(t, "jobs"))?.schemaVersion).toBe(2);
+    const queue = await storedQueue(t, "jobs");
+    expect(queue?.schemaVersion).toBe(2);
   });
 
   test("sync sorts a mixed batch into created, updated and unchanged", async () => {
     const t = setup();
     const first = mount({ one: defineQueue({}), two: defineQueue({}) });
     await t.run((ctx) => first.sync(ctx));
-    const second = mount({
-      one: defineQueue({}),
-      two: defineQueue({ policy: { maxMessages: 10 } }),
-      three: defineQueue({}),
-    });
+    const second = mount(
+      inOrder(
+        {
+          one: defineQueue({}),
+          three: defineQueue({}),
+          two: defineQueue({ policy: { maxMessages: 10 } }),
+        },
+        ["one", "two", "three"],
+      ),
+    );
     expect(await t.run((ctx) => second.sync(ctx))).toEqual({
       created: ["three"],
-      updated: ["two"],
       unchanged: ["one"],
+      updated: ["two"],
     });
   });
 
-  const BASE_STATES: StatesSpec = {
-    new: { category: "unstarted" },
-    later: { category: "unstarted" },
-    triage: { category: "backlog" },
-    doing: { category: "started" },
-    review: { category: "started" },
-    done: { category: "done" },
-    shipped: { category: "done" },
-    gone: { category: "canceled" },
-  };
+  const BASE_STATES: StatesSpec = inOrder(
+    {
+      doing: { category: "started" },
+      done: { category: "done" },
+      gone: { category: "canceled" },
+      later: { category: "unstarted" },
+      new: { category: "unstarted" },
+      review: { category: "started" },
+      shipped: { category: "done" },
+      triage: { category: "backlog" },
+    },
+    ["new", "later", "triage", "doing", "review", "done", "shipped", "gone"],
+  );
   const queueWith = (states: StatesSpec) =>
     mount({ q: defineQueue({ states }) });
   const without = (name: string): StatesSpec =>
@@ -389,8 +418,8 @@ describe("sync", () => {
       const stored = await storedQueue(t, "q");
       expect(stored?.states).toEqual(
         Object.entries(BASE_STATES).map(([name, spec]) => ({
-          name,
           category: spec.category,
+          name,
         })),
       );
       expect(stored?.schemaVersion).toBe(1);
@@ -401,7 +430,7 @@ describe("sync", () => {
     const base = queueWith(BASE_STATES);
     const t = await readyWith(base);
     await t.run((ctx) =>
-      base.open(ctx, { queue: "q", actor: REQ, title: "stuck in new" }),
+      base.open(ctx, { actor: REQ, queue: "q", title: "stuck in new" }),
     );
     await expectCode(
       t.run((ctx) => queueWith(without("new")).sync(ctx)),
@@ -416,7 +445,7 @@ describe("sync", () => {
     const base = queueWith(BASE_STATES);
     const t = await readyWith(base);
     await t.run((ctx) =>
-      base.open(ctx, { queue: "q", actor: REQ, title: "in new" }),
+      base.open(ctx, { actor: REQ, queue: "q", title: "in new" }),
     );
     const result = await t.run((ctx) => queueWith(without("later")).sync(ctx));
     expect(result.updated).toEqual(["q"]);
@@ -429,68 +458,77 @@ describe("sync", () => {
     const base = queueWith(BASE_STATES);
     const t = await readyWith(base);
     const ticketId = await t.run((ctx) =>
-      base.open(ctx, { queue: "q", actor: REQ, title: "moves on" }),
+      base.open(ctx, { actor: REQ, queue: "q", title: "moves on" }),
     );
     await expectCode(
       t.run((ctx) => queueWith(without("new")).sync(ctx)),
       "STATE_IN_USE",
     );
-    await t.run((ctx) => base.move(ctx, { ticketId, actor: REQ, to: "later" }));
+    await t.run((ctx) => base.move(ctx, { actor: REQ, ticketId, to: "later" }));
     const result = await t.run((ctx) => queueWith(without("new")).sync(ctx));
     expect(result.updated).toEqual(["q"]);
   });
 
-  const fieldsV1 = {
-    label: { type: "string" },
-    size: { type: "number" },
-    kind: { type: "enum", options: ["x", "y"] },
-  } satisfies FieldsSpec;
-  const resultV1 = {
-    outcome: { type: "enum", options: ["ok", "bad"] },
-    note: { type: "string" },
-  } satisfies FieldsSpec;
+  const fieldsV1 = inOrder(
+    {
+      kind: { options: ["x", "y"], type: "enum" },
+      label: { type: "string" },
+      size: { type: "number" },
+    },
+    ["label", "size", "kind"],
+  ) satisfies FieldsSpec;
+  const resultV1 = inOrder(
+    {
+      note: { type: "string" },
+      outcome: { options: ["ok", "bad"], type: "enum" },
+    },
+    ["outcome", "note"],
+  ) satisfies FieldsSpec;
   const fieldQueue = (fields: FieldsSpec, result: FieldsSpec) =>
     mount({ q: defineQueue({ fields, result }) });
 
   const fieldChanges: {
-    name: string;
     fields: FieldsSpec;
+    name: string;
     result: FieldsSpec;
   }[] = [
     {
+      fields: inOrder({ kind: fieldsV1.kind, size: fieldsV1.size }, [
+        "size",
+        "kind",
+      ]),
       name: "a removed field",
-      fields: { size: fieldsV1.size, kind: fieldsV1.kind },
       result: resultV1,
     },
     {
-      name: "a field that changes type",
       fields: { ...fieldsV1, size: { type: "string" } },
+      name: "a field that changes type",
       result: resultV1,
     },
     {
+      fields: { ...fieldsV1, kind: { options: ["x"], type: "enum" } },
       name: "a dropped enum option",
-      fields: { ...fieldsV1, kind: { type: "enum", options: ["x"] } },
       result: resultV1,
     },
     {
-      name: "an enum field turned into a string",
       fields: { ...fieldsV1, kind: { type: "string" } },
+      name: "an enum field turned into a string",
       result: resultV1,
     },
     {
-      name: "a removed result field",
       fields: fieldsV1,
+      name: "a removed result field",
       result: { outcome: resultV1.outcome },
     },
     {
-      name: "a result field that changes type",
       fields: fieldsV1,
+      name: "a result field that changes type",
       result: { ...resultV1, note: { type: "number" } },
     },
     {
-      name: "a dropped result enum option",
       fields: fieldsV1,
-      result: { ...resultV1, outcome: { type: "enum", options: ["ok"] } },
+      name: "a dropped result enum option",
+      result: { ...resultV1, outcome: { options: ["ok"], type: "enum" } },
     },
   ];
 
@@ -520,18 +558,18 @@ describe("sync", () => {
     const v1 = fieldQueue(fieldsV1, resultV1);
     const t = await readyWith(v1);
     const before = await t.run((ctx) =>
-      v1.open(ctx, { queue: "q", actor: REQ, title: "old shape" }),
+      v1.open(ctx, { actor: REQ, queue: "q", title: "old shape" }),
     );
     const v2 = fieldQueue(
       {
         ...fieldsV1,
-        kind: { type: "enum", options: ["x", "y", "z"] },
         extra: { type: "boolean" },
+        kind: { options: ["x", "y", "z"], type: "enum" },
       },
       {
         ...resultV1,
-        outcome: { type: "enum", options: ["ok", "bad", "meh"] },
         more: { type: "string" },
+        outcome: { options: ["ok", "bad", "meh"], type: "enum" },
       },
     );
     const result = await t.run((ctx) => v2.sync(ctx));
@@ -548,21 +586,23 @@ describe("sync", () => {
 
     const after = await t.run((ctx) =>
       v2.open(ctx, {
-        queue: "q",
         actor: REQ,
-        title: "new shape",
         fields: { kind: "z" },
+        queue: "q",
+        title: "new shape",
       }),
     );
-    expect((await ticketOf(t, before)).schemaVersion).toBe(1);
-    expect((await ticketOf(t, after)).schemaVersion).toBe(2);
+    const stored2 = await ticketOf(t, before);
+    expect(stored2.schemaVersion).toBe(1);
+    const stored3 = await ticketOf(t, after);
+    expect(stored3.schemaVersion).toBe(2);
   });
 
   const FOUR_STATES: SyncQueue["states"] = [
-    { name: "new", category: "unstarted" },
-    { name: "doing", category: "started" },
-    { name: "done", category: "done" },
-    { name: "gone", category: "canceled" },
+    { category: "unstarted", name: "new" },
+    { category: "started", name: "doing" },
+    { category: "done", name: "done" },
+    { category: "canceled", name: "gone" },
   ];
   const baseQueue: SyncQueue = {
     ...toQueueDef("q", defineQueue({})),
@@ -623,7 +663,7 @@ describe("sync", () => {
       queues: [
         {
           ...baseQueue,
-          states: [...FOUR_STATES, { name: "new", category: "backlog" }],
+          states: [...FOUR_STATES, { category: "backlog", name: "new" }],
         },
       ],
     },
@@ -632,14 +672,14 @@ describe("sync", () => {
       queues: [
         {
           ...baseQueue,
-          states: [...FOUR_STATES, { name: "", category: "backlog" }],
+          states: [...FOUR_STATES, { category: "backlog", name: "" }],
         },
       ],
     },
     {
       name: "an enum field without options",
       queues: [
-        { ...baseQueue, fields: [{ key: "k", type: "enum", required: false }] },
+        { ...baseQueue, fields: [{ key: "k", required: false, type: "enum" }] },
       ],
     },
     {
@@ -647,7 +687,7 @@ describe("sync", () => {
       queues: [
         {
           ...baseQueue,
-          fields: [{ key: "k", type: "enum", required: false, options: [] }],
+          fields: [{ key: "k", options: [], required: false, type: "enum" }],
         },
       ],
     },
@@ -657,7 +697,7 @@ describe("sync", () => {
         {
           ...baseQueue,
           fields: [
-            { key: "k", type: "string", required: false, options: ["a"] },
+            { key: "k", options: ["a"], required: false, type: "string" },
           ],
         },
       ],
@@ -667,7 +707,7 @@ describe("sync", () => {
       queues: [
         {
           ...baseQueue,
-          resultFields: [{ key: "k", type: "enum", required: false }],
+          resultFields: [{ key: "k", required: false, type: "enum" }],
         },
       ],
     },
@@ -677,8 +717,8 @@ describe("sync", () => {
         {
           ...baseQueue,
           fields: [
-            { key: "k", type: "string", required: false },
-            { key: "k", type: "number", required: false },
+            { key: "k", required: false, type: "string" },
+            { key: "k", required: false, type: "number" },
           ],
         },
       ],
@@ -688,7 +728,7 @@ describe("sync", () => {
       queues: [
         {
           ...baseQueue,
-          fields: [{ key: "", type: "string", required: false }],
+          fields: [{ key: "", required: false, type: "string" }],
         },
       ],
     },
@@ -775,18 +815,18 @@ describe("sync", () => {
     const client = mount({
       zero: defineQueue({
         policy: {
-          maxHops: 0,
-          maxReturns: 0,
-          maxMessages: 0,
-          reopenWindowMs: 0,
           dueInMs: 0,
+          maxHops: 0,
+          maxMessages: 0,
+          maxReturns: 0,
+          reopenWindowMs: 0,
         },
       }),
     });
     expect(await t.run((ctx) => client.sync(ctx))).toEqual({
       created: ["zero"],
-      updated: [],
       unchanged: [],
+      updated: [],
     });
   });
 
@@ -797,17 +837,22 @@ describe("sync", () => {
     await t.run((ctx) => desk.sync(ctx));
     expect(await t.run((ctx) => bot.sync(ctx))).toEqual({
       created: ["bot"],
-      updated: [],
       unchanged: [],
+      updated: [],
     });
   });
 
   test("sync accepts namespaced queue names", async () => {
     const t = setup();
-    const client = mount({
-      "org_42:billing v2": defineQueue({}),
-      "billing-humans.eu": defineQueue({}),
-    });
+    const client = mount(
+      inOrder(
+        {
+          "billing-humans.eu": defineQueue({}),
+          "org_42:billing v2": defineQueue({}),
+        },
+        ["org_42:billing v2", "billing-humans.eu"],
+      ),
+    );
     const result = await t.run((ctx) => client.sync(ctx));
     expect(result.created).toEqual(["org_42:billing v2", "billing-humans.eu"]);
   });
@@ -844,8 +889,8 @@ describe("sync", () => {
     });
     expect(await t.run((ctx) => client.sync(ctx))).toEqual({
       created: ["q"],
-      updated: [],
       unchanged: [],
+      updated: [],
     });
   });
 
@@ -895,8 +940,8 @@ describe("sync", () => {
     const client = mount({ q: defineQueue({}) }, limitsWith(key, 1));
     expect(await t.run((ctx) => client.sync(ctx))).toEqual({
       created: ["q"],
-      updated: [],
       unchanged: [],
+      updated: [],
     });
   });
 
@@ -905,14 +950,14 @@ describe("sync", () => {
     const t = await readyWith(tight);
     await expectCode(
       t.run((ctx) =>
-        tight.open(ctx, { queue: "q", actor: REQ, title: "123456" }),
+        tight.open(ctx, { actor: REQ, queue: "q", title: "123456" }),
       ),
       "TOO_LONG",
     );
     const loose = mount({ q: defineQueue({}) });
     await t.run((ctx) => loose.sync(ctx));
     await t.run((ctx) =>
-      loose.open(ctx, { queue: "q", actor: REQ, title: "123456" }),
+      loose.open(ctx, { actor: REQ, queue: "q", title: "123456" }),
     );
   });
 });
@@ -924,34 +969,34 @@ describe("open", () => {
     const desk = await ticketOf(
       t,
       await t.run((ctx) =>
-        lab.open(ctx, { queue: "humans", actor: REQ, title: "x" }),
+        lab.open(ctx, { actor: REQ, queue: "humans", title: "x" }),
       ),
     );
     const proj = await ticketOf(t, await openProj(t, "x"));
     expect(agent).toMatchObject({
-      queue: "agent",
-      state: "open",
       category: "unstarted",
       claimSeq: 0,
-      priority: 2,
-      requesterRef: REQ.ref,
-      requesterKind: "agent",
-      openBlockers: 0,
       hopCount: 0,
-      messageCount: 0,
       leaseExpiryCount: 0,
+      messageCount: 0,
+      openBlockers: 0,
+      priority: 2,
+      queue: "agent",
+      requesterKind: "agent",
+      requesterRef: REQ.ref,
       schemaVersion: 1,
+      state: "open",
     });
     expect(agent.assigneeRef).toBeUndefined();
     expect(desk).toMatchObject({
+      category: "unstarted",
       queue: "humans",
       state: "new",
-      category: "unstarted",
     });
     expect(proj).toMatchObject({
+      category: "unstarted",
       queue: "proj",
       state: "todo",
-      category: "unstarted",
     });
   });
 
@@ -965,146 +1010,149 @@ describe("open", () => {
     const history = await transitionsOf(t, ticketId);
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({
-      seq: 1,
-      type: "opened",
       actorRef: REQ.ref,
-      toState: "open",
+      seq: 1,
       toCategory: "unstarted",
+      toState: "open",
+      type: "opened",
     });
     await drain(t);
-    const sent = (await events(t)).filter((e) => e.ticketId === ticketId);
+    const sent2 = await events(t);
+    const sent = sent2.filter((e) => e.ticketId === ticketId);
     expect(sent.map((e) => e.type)).toEqual(["opened"]);
   });
 
   const badOpens: {
-    name: string;
-    code: TicketsErrorCode;
     args: Partial<OpenArgs>;
+    code: TicketsErrorCode;
+    name: string;
+    without?: "fields";
   }[] = [
     {
-      name: "an unknown field key",
-      code: "UNKNOWN_FIELD",
       args: { fields: { amount: 1, bogus: true } },
+      code: "UNKNOWN_FIELD",
+      name: "an unknown field key",
     },
     {
-      name: "a number field given a string",
-      code: "INVALID_FIELD",
       args: { fields: { amount: "5" } },
+      code: "INVALID_FIELD",
+      name: "a number field given a string",
     },
     {
-      name: "an enum value that is not an option",
-      code: "INVALID_FIELD",
       args: { fields: { amount: 1, currency: "GBP" } },
+      code: "INVALID_FIELD",
+      name: "an enum value that is not an option",
     },
     {
-      name: "an enum field given a number",
-      code: "INVALID_FIELD",
       args: { fields: { amount: 1, currency: 5 } },
+      code: "INVALID_FIELD",
+      name: "an enum field given a number",
     },
     {
-      name: "a boolean field given a string",
-      code: "INVALID_FIELD",
       args: { fields: { amount: 1, urgent: "yes" } },
+      code: "INVALID_FIELD",
+      name: "a boolean field given a string",
     },
     {
-      name: "a string field given a number",
-      code: "INVALID_FIELD",
       args: { fields: { amount: 1, note: 5 } },
+      code: "INVALID_FIELD",
+      name: "a string field given a number",
     },
     {
-      name: "a number field given Infinity",
-      code: "INVALID_FIELD",
       args: { fields: { amount: Number.POSITIVE_INFINITY } },
+      code: "INVALID_FIELD",
+      name: "a number field given Infinity",
     },
     {
-      name: "a number field given -Infinity",
-      code: "INVALID_FIELD",
       args: { fields: { amount: Number.NEGATIVE_INFINITY } },
-    },
-    {
-      name: "a number field given NaN",
       code: "INVALID_FIELD",
+      name: "a number field given -Infinity",
+    },
+    {
       args: { fields: { amount: Number.NaN } },
+      code: "INVALID_FIELD",
+      name: "a number field given NaN",
     },
     {
+      args: {},
+      code: "MISSING_FIELD",
       name: "no fields object at all",
-      code: "MISSING_FIELD",
-      args: { fields: undefined },
+      without: "fields",
     },
     {
-      name: "an empty fields object",
-      code: "MISSING_FIELD",
       args: { fields: {} },
+      code: "MISSING_FIELD",
+      name: "an empty fields object",
     },
     {
-      name: "fields that leave out a required key",
-      code: "MISSING_FIELD",
       args: { fields: { note: "x" } },
-    },
-    {
-      name: "null on a required field",
       code: "MISSING_FIELD",
+      name: "fields that leave out a required key",
+    },
+    {
       args: { fields: { amount: null } },
+      code: "MISSING_FIELD",
+      name: "null on a required field",
     },
     {
-      name: "an unknown queue",
-      code: "UNKNOWN_QUEUE",
       args: { queue: "ghost" },
+      code: "UNKNOWN_QUEUE",
+      name: "an unknown queue",
     },
     {
-      name: "a to state the queue does not have",
-      code: "UNKNOWN_STATE",
       args: { to: "ghost" },
+      code: "UNKNOWN_STATE",
+      name: "a to state the queue does not have",
     },
     {
-      name: "a started to state",
-      code: "INVALID_TARGET",
       args: { to: "working" },
+      code: "INVALID_TARGET",
+      name: "a started to state",
     },
     {
-      name: "a waiting to state",
-      code: "INVALID_TARGET",
       args: { to: "waiting" },
+      code: "INVALID_TARGET",
+      name: "a waiting to state",
     },
     {
-      name: "a done to state",
-      code: "INVALID_TARGET",
       args: { to: "resolved" },
-    },
-    {
-      name: "a canceled to state",
       code: "INVALID_TARGET",
+      name: "a done to state",
+    },
+    {
       args: { to: "canceled" },
+      code: "INVALID_TARGET",
+      name: "a canceled to state",
     },
-    { name: "an empty title", code: "INVALID_ARGUMENT", args: { title: "" } },
-    { name: "a blank title", code: "INVALID_ARGUMENT", args: { title: "   " } },
+    { args: { title: "" }, code: "INVALID_ARGUMENT", name: "an empty title" },
+    { args: { title: "   " }, code: "INVALID_ARGUMENT", name: "a blank title" },
     {
-      name: "a priority below 0",
-      code: "INVALID_ARGUMENT",
       args: { priority: -1 },
+      code: "INVALID_ARGUMENT",
+      name: "a priority below 0",
     },
     {
-      name: "a priority above 4",
-      code: "INVALID_ARGUMENT",
       args: { priority: 5 },
+      code: "INVALID_ARGUMENT",
+      name: "a priority above 4",
     },
     {
-      name: "a fractional priority",
-      code: "INVALID_ARGUMENT",
       args: { priority: 1.5 },
+      code: "INVALID_ARGUMENT",
+      name: "a fractional priority",
     },
     {
-      name: "a NaN priority",
-      code: "INVALID_ARGUMENT",
       args: { priority: Number.NaN },
+      code: "INVALID_ARGUMENT",
+      name: "a NaN priority",
     },
   ];
 
   test.each(badOpens)(
     "open refuses $name with $code and creates no ticket",
-    async ({ args, code }) => {
+    async ({ args, code, without }) => {
       const t = await ready();
-      await expectCode(openRaw(t, args), code);
+      await expectCode(openRaw(t, args, without), code);
       const all = await t.run((ctx) =>
         lab.list(ctx, {
           filter: { by: "requester", requesterRef: REQ.ref },
@@ -1129,19 +1177,19 @@ describe("open", () => {
     expect(
       await ticketOf(t, await openProj(t, "planned", { to: "backlog" })),
     ).toMatchObject({
-      state: "backlog",
       category: "backlog",
+      state: "backlog",
     });
     expect(
       await ticketOf(t, await openProj(t, "ready", { to: "todo" })),
     ).toMatchObject({
-      state: "todo",
       category: "unstarted",
+      state: "todo",
     });
     expect(
       await ticketOf(
         t,
-        await openRaw(t, { to: "open", fields: { amount: 1, note: null } }),
+        await openRaw(t, { fields: { amount: 1, note: null }, to: "open" }),
       ),
     ).toMatchObject({
       state: "open",
@@ -1158,40 +1206,42 @@ describe("open", () => {
     const small = mount(
       {
         q: defineQueue({
-          fields: {
-            s: { type: "string" },
-            a: { type: "number" },
-            b: { type: "number" },
-            c: { type: "number" },
-          },
+          fields: inOrder(
+            {
+              a: { type: "number" },
+              b: { type: "number" },
+              c: { type: "number" },
+              s: { type: "string" },
+            } as const,
+            ["s", "a", "b", "c"],
+          ),
         }),
       },
-      { maxStringChars: 10, maxBodyChars: 20, maxFields: 2 },
+      { maxBodyChars: 20, maxFields: 2, maxStringChars: 10 },
     );
     const open = (
       t: T,
       args: {
-        title?: string;
         body?: string;
-        fields?: { s?: string; a?: number; b?: number; c?: number };
+        fields?: { a?: number; b?: number; c?: number; s?: string };
+        title?: string;
       },
     ) =>
       t.run((ctx) =>
         small.open(ctx, {
-          queue: "q",
           actor: REQ,
+          ...definedProps({ body: args.body, fields: args.fields }),
+          queue: "q",
           title: args.title ?? "ok",
-          body: args.body,
-          fields: args.fields,
         }),
       );
 
     test("a title, a string field and a body exactly at their limits are accepted", async () => {
       const t = await readyWith(small);
       await open(t, {
-        title: "t".repeat(10),
         body: "b".repeat(20),
         fields: { s: "s".repeat(10) },
+        title: "t".repeat(10),
       });
     });
 
@@ -1238,15 +1288,14 @@ describe("open", () => {
     expect(all.page).toHaveLength(1);
     expect(await transitionsOf(t, first)).toHaveLength(1);
     await drain(t);
-    expect((await events(t)).filter((e) => e.type === "opened")).toHaveLength(
-      1,
-    );
+    const sent = await events(t);
+    expect(sent.filter((e) => e.type === "opened")).toHaveLength(1);
   });
 
   test("the same idempotency key from another requester, or a different key, opens another ticket", async () => {
     const t = await ready();
     const first = await openRaw(t, { idempotencyKey: "k" });
-    const otherRequester = await openRaw(t, { idempotencyKey: "k", actor: A });
+    const otherRequester = await openRaw(t, { actor: A, idempotencyKey: "k" });
     const otherKey = await openRaw(t, { idempotencyKey: "k2" });
     expect(new Set([first, otherRequester, otherKey]).size).toBe(3);
   });
@@ -1255,7 +1304,8 @@ describe("open", () => {
     const t = await ready();
     const parent = await openProj(t, "epic");
     const child = await openProj(t, "story", { parentId: parent });
-    expect((await ticketOf(t, child)).parentId).toBe(parent);
+    const stored = await ticketOf(t, child);
+    expect(stored.parentId).toBe(parent);
     await expectCode(
       openRaw(t, { parentId: missingTicketId(parent) }),
       "NOT_FOUND",
@@ -1267,15 +1317,24 @@ describe("open", () => {
       jobs: defineQueue({ policy: { maxOpenPerRequester: 2 } }),
       side: defineQueue({ policy: { maxOpenPerRequester: 2 } }),
     });
-    const openIn = (t: T, queue: "jobs" | "side", actor: Party, key?: string) =>
+    const openIn = (
+      t: T,
+      queue: "jobs" | "side",
+      { actor, key }: { actor: Party; key?: string },
+    ) =>
       t.run((ctx) =>
-        capped.open(ctx, { queue, actor, title: "x", idempotencyKey: key }),
+        capped.open(ctx, {
+          actor,
+          ...definedProps({ idempotencyKey: key }),
+          queue,
+          title: "x",
+        }),
       );
 
     test("a requester can have exactly maxOpenPerRequester open tickets in a queue", async () => {
       const t = await readyWith(capped);
-      await openIn(t, "jobs", REQ);
-      await openIn(t, "jobs", REQ);
+      await openIn(t, "jobs", { actor: REQ });
+      await openIn(t, "jobs", { actor: REQ });
       const all = await t.run((ctx) =>
         lab.list(ctx, {
           filter: { by: "requester", requesterRef: REQ.ref },
@@ -1287,67 +1346,78 @@ describe("open", () => {
 
     test("the open past the cap, and every open after it, gets TOO_MANY_OPEN", async () => {
       const t = await readyWith(capped);
-      await openIn(t, "jobs", REQ);
-      await openIn(t, "jobs", REQ);
-      await expectCode(openIn(t, "jobs", REQ), "TOO_MANY_OPEN");
-      await expectCode(openIn(t, "jobs", REQ), "TOO_MANY_OPEN");
+      await openIn(t, "jobs", { actor: REQ });
+      await openIn(t, "jobs", { actor: REQ });
+      await expectCode(openIn(t, "jobs", { actor: REQ }), "TOO_MANY_OPEN");
+      await expectCode(openIn(t, "jobs", { actor: REQ }), "TOO_MANY_OPEN");
     });
 
     test("the cap is counted per requester and per queue", async () => {
       const t = await readyWith(capped);
-      await openIn(t, "jobs", REQ);
-      await openIn(t, "jobs", REQ);
-      await openIn(t, "jobs", A);
-      await openIn(t, "side", REQ);
+      await openIn(t, "jobs", { actor: REQ });
+      await openIn(t, "jobs", { actor: REQ });
+      await openIn(t, "jobs", { actor: A });
+      await openIn(t, "side", { actor: REQ });
     });
 
     test("a canceled or resolved ticket stops counting toward the cap", async () => {
       const t = await readyWith(capped);
-      const first = await openIn(t, "jobs", REQ);
-      const second = await openIn(t, "jobs", REQ);
-      await expectCode(openIn(t, "jobs", REQ), "TOO_MANY_OPEN");
-      await t.run((ctx) => capped.cancel(ctx, { ticketId: first, actor: REQ }));
-      await openIn(t, "jobs", REQ);
-      await expectCode(openIn(t, "jobs", REQ), "TOO_MANY_OPEN");
+      const first = await openIn(t, "jobs", { actor: REQ });
+      const second = await openIn(t, "jobs", { actor: REQ });
+      await expectCode(openIn(t, "jobs", { actor: REQ }), "TOO_MANY_OPEN");
+      await t.run((ctx) => capped.cancel(ctx, { actor: REQ, ticketId: first }));
+      await openIn(t, "jobs", { actor: REQ });
+      await expectCode(openIn(t, "jobs", { actor: REQ }), "TOO_MANY_OPEN");
       const { claimSeq } = await claimOk(t, second, A);
       await t.run((ctx) =>
         capped.resolve(ctx, {
-          ticketId: second,
           actor: A,
           claimSeq,
           resolution: "completed",
+          ticketId: second,
         }),
       );
-      await openIn(t, "jobs", REQ);
+      await openIn(t, "jobs", { actor: REQ });
     });
 
     test("a repeated idempotency key at the cap returns the first ticket instead of TOO_MANY_OPEN", async () => {
       const t = await readyWith(capped);
-      const first = await openIn(t, "jobs", REQ, "k1");
-      await openIn(t, "jobs", REQ);
-      await expectCode(openIn(t, "jobs", REQ, "k2"), "TOO_MANY_OPEN");
-      expect(await openIn(t, "jobs", REQ, "k1")).toBe(first);
+      const first = await openIn(t, "jobs", { actor: REQ, key: "k1" });
+      await openIn(t, "jobs", { actor: REQ });
+      await expectCode(
+        openIn(t, "jobs", { actor: REQ, key: "k2" }),
+        "TOO_MANY_OPEN",
+      );
+      expect(await openIn(t, "jobs", { actor: REQ, key: "k1" })).toBe(first);
     });
   });
 
   test("backlog, unstarted, started and waiting tickets all count toward the cap", async () => {
     const full = mount({
       full: defineQueue({
-        states: {
-          backlog: { category: "backlog" },
-          todo: { category: "unstarted" },
-          doing: { category: "started" },
-          hold: { category: "waiting", on: "requester" },
-          done: { category: "done" },
-          gone: { category: "canceled" },
-        },
         policy: { leaseMs: null, maxOpenPerRequester: 4 },
+        states: inOrder(
+          {
+            backlog: { category: "backlog" },
+            doing: { category: "started" },
+            done: { category: "done" },
+            gone: { category: "canceled" },
+            hold: { category: "waiting", on: "requester" },
+            todo: { category: "unstarted" },
+          } as const,
+          ["backlog", "todo", "doing", "hold", "done", "gone"],
+        ),
       }),
     });
     const t = await readyWith(full);
     const open = (to?: "backlog") =>
       t.run((ctx) =>
-        full.open(ctx, { queue: "full", actor: REQ, title: "x", to }),
+        full.open(ctx, {
+          actor: REQ,
+          queue: "full",
+          title: "x",
+          ...definedProps({ to }),
+        }),
       );
     await open("backlog");
     await open();
@@ -1357,10 +1427,10 @@ describe("open", () => {
     const { claimSeq } = await claimOk(t, waiting, A);
     await t.run((ctx) =>
       lab.requestInput(ctx, {
-        ticketId: waiting,
         actor: A,
-        claimSeq,
         body: "which one?",
+        claimSeq,
+        ticketId: waiting,
       }),
     );
     expect(await ticketOf(t, waiting)).toMatchObject({ category: "waiting" });
@@ -1372,10 +1442,10 @@ describe("open", () => {
     const openAs = (t: T, actor: Party, key?: string) =>
       t.run((ctx) =>
         limited.open(ctx, {
-          queue: "jobs",
           actor,
+          ...definedProps({ idempotencyKey: key }),
+          queue: "jobs",
           title: "x",
-          idempotencyKey: key,
         }),
       );
 
@@ -1444,16 +1514,51 @@ describe("open", () => {
   });
 });
 
+async function titlesOf(t: T, filter: ListFilter): Promise<string[]> {
+  const result = await t.run((ctx) =>
+    lab.list(ctx, { filter, paginationOpts: { cursor: null, numItems: 50 } }),
+  );
+  return result.page.map((ticket) => ticket.title).sort();
+}
+
+async function seedSearch(t: T) {
+  await openAgent(t);
+  await t.run((ctx) =>
+    lab.open(ctx, {
+      actor: REQ,
+      fields: { amount: 49 },
+      queue: "agent",
+      title: "Refund double charge",
+    }),
+  );
+  const late = await openPeople(t, "Refund late shipment");
+  await openPeople(t, "Reset password");
+  await claimOk(t, late, A);
+}
+
+const searchTitles = async (
+  t: T,
+  args: {
+    category?: "started" | "unstarted";
+    limit?: number;
+    queue?: "agent" | "people";
+    text: string;
+  },
+) => {
+  const rows = await t.run((ctx) => lab.search(ctx, args));
+  return rows.map((row) => row.title).sort();
+};
+
 describe("get, list, search and history", () => {
   test("get returns the ticket with no lease, links, blockers or messages on a fresh ticket", async () => {
     const t = await ready();
     const ticketId = await openAgent(t, 7);
     const detail = await t.run((ctx) => lab.get(ctx, { ticketId }));
     expect(detail).toMatchObject({
-      ticket: { ticketId, title: "job", fields: { amount: 7 } },
-      links: [],
       blockers: [],
+      links: [],
       messages: [],
+      ticket: { fields: { amount: 7 }, ticketId, title: "job" },
     });
     expect(detail?.leaseExpiresAt).toBeUndefined();
   });
@@ -1469,12 +1574,12 @@ describe("get, list, search and history", () => {
   test("get with the right queue succeeds and with another queue gets WRONG_QUEUE", async () => {
     const t = await ready();
     const ticketId = await openAgent(t);
-    expect(
-      (await t.run((ctx) => lab.get(ctx, { ticketId, queue: "agent" })))?.ticket
-        .ticketId,
-    ).toBe(ticketId);
+    const result = await t.run((ctx) =>
+      lab.get(ctx, { queue: "agent", ticketId }),
+    );
+    expect(result?.ticket.ticketId).toBe(ticketId);
     await expectCode(
-      t.run((ctx) => lab.get(ctx, { ticketId, queue: "people" })),
+      t.run((ctx) => lab.get(ctx, { queue: "people", ticketId })),
       "WRONG_QUEUE",
     );
   });
@@ -1487,27 +1592,21 @@ describe("get, list, search and history", () => {
     ).toBeNull();
   });
 
-  type Board = { plan: string; build: string; ship: string; other: string };
+  type Board = { build: string; other: string; plan: string; ship: string };
   async function seedBoard(t: T): Promise<Board> {
     const plan = await openProj(t, "Plan", {
-      to: "backlog",
       subjectRef: "customer:1",
+      to: "backlog",
     });
     const build = await openProj(t, "Build", {
       actor: LEAD,
-      subjectRef: "customer:1",
       parentId: plan,
+      subjectRef: "customer:1",
     });
     const ship = await openProj(t, "Ship", { subjectRef: "customer:2" });
     await claimOk(t, ship, A);
     const other = await openPeople(t, "Other");
-    return { plan, build, ship, other };
-  }
-  async function titlesOf(t: T, filter: ListFilter): Promise<string[]> {
-    const result = await t.run((ctx) =>
-      lab.list(ctx, { filter, paginationOpts: { cursor: null, numItems: 50 } }),
-    );
-    return result.page.map((ticket) => ticket.title).sort();
+    return { build, other, plan, ship };
   }
 
   test("list by queue returns every ticket of that queue and none of another", async () => {
@@ -1545,16 +1644,16 @@ describe("get, list, search and history", () => {
     const t = await ready();
     await seedBoard(t);
     expect(
-      await titlesOf(t, { by: "queue", queue: "proj", category: "backlog" }),
+      await titlesOf(t, { by: "queue", category: "backlog", queue: "proj" }),
     ).toEqual(["Plan"]);
     expect(
-      await titlesOf(t, { by: "queue", queue: "proj", category: "unstarted" }),
+      await titlesOf(t, { by: "queue", category: "unstarted", queue: "proj" }),
     ).toEqual(["Build"]);
     expect(
-      await titlesOf(t, { by: "queue", queue: "proj", category: "started" }),
+      await titlesOf(t, { by: "queue", category: "started", queue: "proj" }),
     ).toEqual(["Ship"]);
     expect(
-      await titlesOf(t, { by: "queue", queue: "proj", category: "done" }),
+      await titlesOf(t, { by: "queue", category: "done", queue: "proj" }),
     ).toEqual([]);
   });
 
@@ -1566,9 +1665,9 @@ describe("get, list, search and history", () => {
         lab.list(ctx, {
           filter: {
             by: "queue",
+            category: "unstarted",
             queue: "proj",
             state: "todo",
-            category: "unstarted",
           },
           paginationOpts: { cursor: null, numItems: 10 },
         }),
@@ -1580,24 +1679,24 @@ describe("get, list, search and history", () => {
   test("list by assignee returns what the party holds, optionally narrowed by category", async () => {
     const t = await ready();
     await seedBoard(t);
-    expect(await titlesOf(t, { by: "assignee", assigneeRef: A.ref })).toEqual([
+    expect(await titlesOf(t, { assigneeRef: A.ref, by: "assignee" })).toEqual([
       "Ship",
     ]);
     expect(
       await titlesOf(t, {
-        by: "assignee",
         assigneeRef: A.ref,
+        by: "assignee",
         category: "started",
       }),
     ).toEqual(["Ship"]);
     expect(
       await titlesOf(t, {
-        by: "assignee",
         assigneeRef: A.ref,
+        by: "assignee",
         category: "unstarted",
       }),
     ).toEqual([]);
-    expect(await titlesOf(t, { by: "assignee", assigneeRef: B.ref })).toEqual(
+    expect(await titlesOf(t, { assigneeRef: B.ref, by: "assignee" })).toEqual(
       [],
     );
   });
@@ -1611,8 +1710,8 @@ describe("get, list, search and history", () => {
     expect(
       await titlesOf(t, {
         by: "requester",
-        requesterRef: REQ.ref,
         category: "backlog",
+        requesterRef: REQ.ref,
       }),
     ).toEqual(["Plan"]);
     expect(
@@ -1621,8 +1720,8 @@ describe("get, list, search and history", () => {
     expect(
       await titlesOf(t, {
         by: "requester",
-        requesterRef: LEAD.ref,
         category: "started",
+        requesterRef: LEAD.ref,
       }),
     ).toEqual([]);
   });
@@ -1655,11 +1754,11 @@ describe("get, list, search and history", () => {
   test("list pages through a queue by priority then age and every cursor continues where the last page stopped", async () => {
     const t = await ready();
     for (const [index, priority] of [3, 0, 2, 0, 1].entries()) {
-      await openPeople(t, `p${priority}-${index}`, REQ, priority);
+      await openPeople(t, `p${priority}-${index}`, { actor: REQ, priority });
       vi.advanceTimersByTime(1000);
     }
     const filter: ListFilter = { by: "queue", queue: "people", state: "open" };
-    const page = (cursor: string | null) =>
+    const page = (cursor: null | string) =>
       t.run((ctx) =>
         lab.list(ctx, { filter, paginationOpts: { cursor, numItems: 2 } }),
       );
@@ -1687,33 +1786,6 @@ describe("get, list, search and history", () => {
     expect(result.isDone).toBe(true);
   });
 
-  async function seedSearch(t: T) {
-    await openAgent(t);
-    await t.run((ctx) =>
-      lab.open(ctx, {
-        queue: "agent",
-        actor: REQ,
-        title: "Refund double charge",
-        fields: { amount: 49 },
-      }),
-    );
-    const late = await openPeople(t, "Refund late shipment");
-    await openPeople(t, "Reset password");
-    await claimOk(t, late, A);
-  }
-  const searchTitles = async (
-    t: T,
-    args: {
-      text: string;
-      queue?: "agent" | "people";
-      category?: "started" | "unstarted";
-      limit?: number;
-    },
-  ) => {
-    const rows = await t.run((ctx) => lab.search(ctx, args));
-    return rows.map((row) => row.title).sort();
-  };
-
   test("search finds tickets by words in the title", async () => {
     const t = await ready();
     await seedSearch(t);
@@ -1730,23 +1802,23 @@ describe("get, list, search and history", () => {
   test("search can be narrowed to one queue and one category", async () => {
     const t = await ready();
     await seedSearch(t);
-    expect(await searchTitles(t, { text: "refund", queue: "people" })).toEqual([
+    expect(await searchTitles(t, { queue: "people", text: "refund" })).toEqual([
       "Refund late shipment",
     ]);
-    expect(await searchTitles(t, { text: "refund", queue: "agent" })).toEqual([
+    expect(await searchTitles(t, { queue: "agent", text: "refund" })).toEqual([
       "Refund double charge",
     ]);
     expect(
-      await searchTitles(t, { text: "refund", category: "started" }),
+      await searchTitles(t, { category: "started", text: "refund" }),
     ).toEqual(["Refund late shipment"]);
     expect(
-      await searchTitles(t, { text: "refund", category: "unstarted" }),
+      await searchTitles(t, { category: "unstarted", text: "refund" }),
     ).toEqual(["Refund double charge"]);
     expect(
       await searchTitles(t, {
-        text: "refund",
-        queue: "agent",
         category: "started",
+        queue: "agent",
+        text: "refund",
       }),
     ).toEqual([]);
   });
@@ -1754,8 +1826,8 @@ describe("get, list, search and history", () => {
   test("search honours its limit at the smallest and largest allowed value", async () => {
     const t = await ready();
     await seedSearch(t);
-    expect(await searchTitles(t, { text: "refund", limit: 1 })).toHaveLength(1);
-    expect(await searchTitles(t, { text: "refund", limit: 100 })).toHaveLength(
+    expect(await searchTitles(t, { limit: 1, text: "refund" })).toHaveLength(1);
+    expect(await searchTitles(t, { limit: 100, text: "refund" })).toHaveLength(
       2,
     );
   });
@@ -1765,7 +1837,7 @@ describe("get, list, search and history", () => {
     async (limit) => {
       const t = await ready();
       await expectCode(
-        t.run((ctx) => lab.search(ctx, { text: "refund", limit })),
+        t.run((ctx) => lab.search(ctx, { limit, text: "refund" })),
         "INVALID_ARGUMENT",
       );
     },
@@ -1775,7 +1847,7 @@ describe("get, list, search and history", () => {
     const t = await ready();
     const ticketId = await openPeople(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
-    await t.run((ctx) => lab.release(ctx, { ticketId, actor: A, claimSeq }));
+    await t.run((ctx) => lab.release(ctx, { actor: A, claimSeq, ticketId }));
     const history = await transitionsOf(t, ticketId);
     expect(history.map((h) => [h.seq, h.type])).toEqual([
       [1, "opened"],
@@ -1784,23 +1856,23 @@ describe("get, list, search and history", () => {
     ]);
     expect(history[0]).toMatchObject({
       actorRef: REQ.ref,
-      toState: "open",
       toCategory: "unstarted",
+      toState: "open",
     });
     expect(history[1]).toMatchObject({
       actorRef: A.ref,
-      fromState: "open",
-      toState: "working",
       fromCategory: "unstarted",
-      toCategory: "started",
+      fromState: "open",
       toAssigneeRef: A.ref,
+      toCategory: "started",
+      toState: "working",
     });
     expect(history[2]).toMatchObject({
       actorRef: A.ref,
-      fromState: "working",
-      toState: "open",
       fromAssigneeRef: A.ref,
+      fromState: "working",
       toCategory: "unstarted",
+      toState: "open",
     });
     expect(history[0]?.fromState).toBeUndefined();
   });
@@ -1809,12 +1881,12 @@ describe("get, list, search and history", () => {
     const t = await ready();
     const ticketId = await openPeople(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
-    await t.run((ctx) => lab.release(ctx, { ticketId, actor: A, claimSeq }));
-    const page = (cursor: string | null) =>
+    await t.run((ctx) => lab.release(ctx, { actor: A, claimSeq, ticketId }));
+    const page = (cursor: null | string) =>
       t.run((ctx) =>
         lab.listTransitions(ctx, {
-          ticketId,
           paginationOpts: { cursor, numItems: 2 },
+          ticketId,
         }),
       );
     const first = await page(null);
@@ -1832,25 +1904,25 @@ describe("move", () => {
     const ticketId = await openProj(t, "work");
     const { claimSeq } = await claimOk(t, ticketId, A);
     const result = await t.run((ctx) =>
-      lab.move(ctx, { ticketId, actor: A, claimSeq, to: "in_review" }),
+      lab.move(ctx, { actor: A, claimSeq, ticketId, to: "in_review" }),
     );
     expect(result).toEqual({
-      queue: "proj",
-      state: "in_review",
       category: "started",
       claimSeq,
+      queue: "proj",
+      state: "in_review",
     });
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      state: "in_review",
       assigneeRef: A.ref,
       claimSeq,
+      state: "in_review",
     });
     const history = await transitionsOf(t, ticketId);
     expect(history.at(-1)).toMatchObject({
-      type: "moved",
       actorRef: A.ref,
       fromState: "in_progress",
       toState: "in_review",
+      type: "moved",
     });
   });
 
@@ -1858,45 +1930,47 @@ describe("move", () => {
     const t = await ready();
     const ticketId = await openProj(t, "idea", { to: "backlog" });
     const accepted = await t.run((ctx) =>
-      lab.move(ctx, { ticketId, actor: LEAD, to: "todo" }),
+      lab.move(ctx, { actor: LEAD, ticketId, to: "todo" }),
     );
-    expect(accepted).toMatchObject({ state: "todo", category: "unstarted" });
+    expect(accepted).toMatchObject({ category: "unstarted", state: "todo" });
     const parked = await t.run((ctx) =>
-      lab.move(ctx, { ticketId, actor: LEAD, to: "backlog" }),
+      lab.move(ctx, { actor: LEAD, ticketId, to: "backlog" }),
     );
-    expect(parked).toMatchObject({ state: "backlog", category: "backlog" });
+    expect(parked).toMatchObject({ category: "backlog", state: "backlog" });
     const history = await transitionsOf(t, ticketId);
     expect(history.map((h) => h.type)).toEqual(["opened", "moved", "moved"]);
   });
 
   const crossings: {
+    from: "backlog" | "in_progress" | "todo";
     name: string;
-    from: "backlog" | "todo" | "in_progress";
     to: ProjState;
   }[] = [
-    { name: "unstarted to started", from: "todo", to: "in_progress" },
-    { name: "unstarted to done", from: "todo", to: "done" },
-    { name: "unstarted to canceled", from: "todo", to: "canceled" },
-    { name: "backlog to started", from: "backlog", to: "in_progress" },
-    { name: "backlog to done", from: "backlog", to: "done" },
-    { name: "started to unstarted", from: "in_progress", to: "todo" },
-    { name: "started to backlog", from: "in_progress", to: "backlog" },
-    { name: "started to done", from: "in_progress", to: "done" },
-    { name: "started to canceled", from: "in_progress", to: "canceled" },
+    { from: "todo", name: "unstarted to started", to: "in_progress" },
+    { from: "todo", name: "unstarted to done", to: "done" },
+    { from: "todo", name: "unstarted to canceled", to: "canceled" },
+    { from: "backlog", name: "backlog to started", to: "in_progress" },
+    { from: "backlog", name: "backlog to done", to: "done" },
+    { from: "in_progress", name: "started to unstarted", to: "todo" },
+    { from: "in_progress", name: "started to backlog", to: "backlog" },
+    { from: "in_progress", name: "started to done", to: "done" },
+    { from: "in_progress", name: "started to canceled", to: "canceled" },
   ];
 
   test.each(crossings)(
     "move refuses $name with INVALID_MOVE and changes nothing",
     async ({ from, to }) => {
       const t = await ready();
-      const ticketId = await openProj(t, "work", {
-        to: from === "backlog" ? "backlog" : undefined,
-      });
+      const ticketId = await openProj(
+        t,
+        "work",
+        definedProps({ to: from === "backlog" ? "backlog" : undefined }),
+      );
       if (from === "in_progress") await claimOk(t, ticketId, A);
       const before = await ticketOf(t, ticketId);
       await expectCode(
         t.run((ctx) =>
-          lab.move(ctx, { ticketId, actor: LEAD, trusted: true, to }),
+          lab.move(ctx, { actor: LEAD, ticketId, to, trusted: true }),
         ),
         "INVALID_MOVE",
       );
@@ -1909,7 +1983,7 @@ describe("move", () => {
     const ticketId = await openProj(t, "work");
     await expectCode(
       t.run((ctx) =>
-        ctx.runMutation(mutations.move, { ticketId, actor: LEAD, to: "ghost" }),
+        ctx.runMutation(mutations.move, { actor: LEAD, ticketId, to: "ghost" }),
       ),
       "UNKNOWN_STATE",
     );
@@ -1921,7 +1995,7 @@ describe("move", () => {
     const { claimSeq } = await claimOk(t, ticketId, A);
     await expectCode(
       t.run((ctx) =>
-        lab.move(ctx, { ticketId, actor: B, claimSeq, to: "in_review" }),
+        lab.move(ctx, { actor: B, claimSeq, ticketId, to: "in_review" }),
       ),
       "NOT_HOLDER",
     );
@@ -1934,9 +2008,9 @@ describe("move", () => {
     await expectCode(
       t.run((ctx) =>
         lab.move(ctx, {
-          ticketId,
           actor: A,
           claimSeq: claimSeq - 1,
+          ticketId,
           to: "in_review",
         }),
       ),
@@ -1949,7 +2023,7 @@ describe("move", () => {
     const ticketId = await openProj(t, "work");
     await claimOk(t, ticketId, A);
     await expectCode(
-      t.run((ctx) => lab.move(ctx, { ticketId, actor: A, to: "in_review" })),
+      t.run((ctx) => lab.move(ctx, { actor: A, ticketId, to: "in_review" })),
       "INVALID_ARGUMENT",
     );
   });
@@ -1959,10 +2033,11 @@ describe("move", () => {
     const ticketId = await openProj(t, "work");
     const { claimSeq } = await claimOk(t, ticketId, A);
     const result = await t.run((ctx) =>
-      lab.move(ctx, { ticketId, actor: LEAD, trusted: true, to: "in_review" }),
+      lab.move(ctx, { actor: LEAD, ticketId, to: "in_review", trusted: true }),
     );
-    expect(result).toMatchObject({ state: "in_review", claimSeq });
-    expect((await ticketOf(t, ticketId)).assigneeRef).toBe(A.ref);
+    expect(result).toMatchObject({ claimSeq, state: "in_review" });
+    const stored = await ticketOf(t, ticketId);
+    expect(stored.assigneeRef).toBe(A.ref);
   });
 
   test("moving to the state a ticket is already in is a no-op that writes no transition", async () => {
@@ -1973,24 +2048,24 @@ describe("move", () => {
     const parkedBefore = await ticketOf(t, parked);
     expect(
       await t.run((ctx) =>
-        lab.move(ctx, { ticketId: parked, actor: LEAD, to: "backlog" }),
+        lab.move(ctx, { actor: LEAD, ticketId: parked, to: "backlog" }),
       ),
     ).toMatchObject({
-      state: "backlog",
       category: "backlog",
+      state: "backlog",
     });
     expect(
       await t.run((ctx) =>
         lab.move(ctx, {
-          ticketId: held,
           actor: A,
           claimSeq,
+          ticketId: held,
           to: "in_progress",
         }),
       ),
     ).toMatchObject({
-      state: "in_progress",
       claimSeq,
+      state: "in_progress",
     });
     expect(await ticketOf(t, parked)).toEqual(parkedBefore);
     expect(await transitionsOf(t, parked)).toHaveLength(1);
@@ -2003,7 +2078,7 @@ describe("move", () => {
     const { claimSeq } = await claimOk(t, ticketId, A);
     await expectCode(
       t.run((ctx) =>
-        lab.move(ctx, { ticketId, actor: B, claimSeq, to: "in_progress" }),
+        lab.move(ctx, { actor: B, claimSeq, ticketId, to: "in_progress" }),
       ),
       "NOT_HOLDER",
     );
@@ -2012,21 +2087,22 @@ describe("move", () => {
   test("a move on a ticket that the instant queue sealed on resolve gets SEALED", async () => {
     const t = await ready();
     const ticketId = await t.run((ctx) =>
-      lab.open(ctx, { queue: "instant", actor: REQ, title: "done at once" }),
+      lab.open(ctx, { actor: REQ, queue: "instant", title: "done at once" }),
     );
     const { claimSeq } = await claimOk(t, ticketId, A);
     await t.run((ctx) =>
       lab.resolve(ctx, {
-        ticketId,
         actor: A,
         claimSeq,
         resolution: "completed",
+        ticketId,
       }),
     );
-    expect((await ticketOf(t, ticketId)).closedAt).toBeDefined();
+    const stored = await ticketOf(t, ticketId);
+    expect(stored.closedAt).toBeDefined();
     await expectCode(
       t.run((ctx) =>
-        lab.move(ctx, { ticketId, actor: LEAD, trusted: true, to: "resolved" }),
+        lab.move(ctx, { actor: LEAD, ticketId, to: "resolved", trusted: true }),
       ),
       "SEALED",
     );
@@ -2038,16 +2114,16 @@ describe("move", () => {
     const { claimSeq } = await claimOk(t, ticketId, A);
     await t.run((ctx) =>
       lab.resolve(ctx, {
-        ticketId,
         actor: A,
         claimSeq,
         resolution: "completed",
+        ticketId,
       }),
     );
-    await t.run((ctx) => lab.close(ctx, { ticketId, actor: LEAD }));
+    await t.run((ctx) => lab.close(ctx, { actor: LEAD, ticketId }));
     await expectCode(
       t.run((ctx) =>
-        lab.move(ctx, { ticketId, actor: LEAD, trusted: true, to: "done" }),
+        lab.move(ctx, { actor: LEAD, ticketId, to: "done", trusted: true }),
       ),
       "SEALED",
     );
@@ -2058,7 +2134,7 @@ describe("move", () => {
     const ticketId = await openProj(t, "work");
     await expectCode(
       t.run((ctx) =>
-        lab.move(ctx, { ticketId, actor: LEAD, queue: "people", to: "open" }),
+        lab.move(ctx, { actor: LEAD, queue: "people", ticketId, to: "open" }),
       ),
       "WRONG_QUEUE",
     );
@@ -2068,7 +2144,7 @@ describe("move", () => {
     const t = await ready();
     const ticketId = await openProj(t, "idea", { to: "backlog" });
     const result = await t.run((ctx) =>
-      lab.move(ctx, { ticketId, actor: LEAD, queue: "proj", to: "todo" }),
+      lab.move(ctx, { actor: LEAD, queue: "proj", ticketId, to: "todo" }),
     );
     expect(result.state).toBe("todo");
   });
@@ -2076,24 +2152,24 @@ describe("move", () => {
   describe("inside the waiting category", () => {
     async function pendingOnRequester(t: T) {
       const ticketId = await t.run((ctx) =>
-        lab.open(ctx, { queue: "humans", actor: REQ, title: "help" }),
+        lab.open(ctx, { actor: REQ, queue: "humans", title: "help" }),
       );
       const { claimSeq } = await claimOk(t, ticketId, HUMAN_PARTY);
       await t.run((ctx) =>
         lab.requestInput(ctx, {
-          ticketId,
           actor: HUMAN_PARTY,
-          claimSeq,
           body: "which order?",
+          claimSeq,
+          ticketId,
         }),
       );
-      return { ticketId, claimSeq };
+      return { claimSeq, ticketId };
     }
-    const HUMAN_PARTY: Party = { ref: "user:h", kind: "human" };
+    const HUMAN_PARTY: Party = { kind: "human", ref: "user:h" };
 
     test("a desk ticket waiting on the requester cannot move to the on hold state, which waits on something external", async () => {
       const t = await ready();
-      const { ticketId, claimSeq } = await pendingOnRequester(t);
+      const { claimSeq, ticketId } = await pendingOnRequester(t);
       expect(await ticketOf(t, ticketId)).toMatchObject({
         state: "pending",
         waitingOn: "requester",
@@ -2101,25 +2177,26 @@ describe("move", () => {
       await expectCode(
         t.run((ctx) =>
           lab.move(ctx, {
-            ticketId,
             actor: HUMAN_PARTY,
             claimSeq,
+            ticketId,
             to: "on_hold",
           }),
         ),
         "INVALID_TARGET",
       );
-      expect((await ticketOf(t, ticketId)).state).toBe("pending");
+      const stored = await ticketOf(t, ticketId);
+      expect(stored.state).toBe("pending");
     });
 
     test("a desk ticket waiting on something external cannot move to the pending state, which waits on the requester", async () => {
       const t = await ready();
       const ticketId = await t.run((ctx) =>
-        lab.open(ctx, { queue: "humans", actor: REQ, title: "help" }),
+        lab.open(ctx, { actor: REQ, queue: "humans", title: "help" }),
       );
       const { claimSeq } = await claimOk(t, ticketId, HUMAN_PARTY);
       await t.run((ctx) =>
-        lab.hold(ctx, { ticketId, actor: HUMAN_PARTY, claimSeq }),
+        lab.hold(ctx, { actor: HUMAN_PARTY, claimSeq, ticketId }),
       );
       expect(await ticketOf(t, ticketId)).toMatchObject({
         state: "on_hold",
@@ -2128,9 +2205,9 @@ describe("move", () => {
       await expectCode(
         t.run((ctx) =>
           lab.move(ctx, {
-            ticketId,
             actor: HUMAN_PARTY,
             claimSeq,
+            ticketId,
             to: "pending",
           }),
         ),
@@ -2141,34 +2218,51 @@ describe("move", () => {
     test("a waiting ticket moves to a waiting state that fits what it waits on and the holder is still required", async () => {
       const waiting = mount({
         w: defineQueue({
-          states: {
-            new: { category: "unstarted" },
-            doing: { category: "started" },
-            ask_a: { category: "waiting", on: "requester" },
-            ask_b: { category: "waiting", on: "requester" },
-            wait_x: { category: "waiting", on: "external" },
-            wait_free: { category: "waiting" },
-            done: { category: "done" },
-            gone: { category: "canceled" },
-          },
           policy: { leaseMs: null },
+          states: inOrder(
+            {
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- state names are snake_case data keys, as hosts name states
+              ask_a: { category: "waiting", on: "requester" },
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- state names are snake_case data keys, as hosts name states
+              ask_b: { category: "waiting", on: "requester" },
+              doing: { category: "started" },
+              done: { category: "done" },
+              gone: { category: "canceled" },
+              new: { category: "unstarted" },
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- state names are snake_case data keys, as hosts name states
+              wait_free: { category: "waiting" },
+              // eslint-disable-next-line @typescript-eslint/naming-convention -- state names are snake_case data keys, as hosts name states
+              wait_x: { category: "waiting", on: "external" },
+            } as const,
+            [
+              "new",
+              "doing",
+              "ask_a",
+              "ask_b",
+              "wait_x",
+              "wait_free",
+              "done",
+              "gone",
+            ],
+          ),
         }),
       });
       const t = await readyWith(waiting);
       const ticketId = await t.run((ctx) =>
-        waiting.open(ctx, { queue: "w", actor: REQ, title: "q" }),
+        waiting.open(ctx, { actor: REQ, queue: "w", title: "q" }),
       );
       const { claimSeq } = await claimOk(t, ticketId, A);
       await t.run((ctx) =>
-        lab.requestInput(ctx, { ticketId, actor: A, claimSeq, body: "which?" }),
+        lab.requestInput(ctx, { actor: A, body: "which?", claimSeq, ticketId }),
       );
-      expect((await ticketOf(t, ticketId)).state).toBe("ask_a");
+      const stored = await ticketOf(t, ticketId);
+      expect(stored.state).toBe("ask_a");
       const moveTo = (actor: Party, to: string, seq = claimSeq) =>
         t.run((ctx) =>
           ctx.runMutation(mutations.move, {
-            ticketId,
             actor,
             claimSeq: seq,
+            ticketId,
             to,
           }),
         );
@@ -2176,54 +2270,57 @@ describe("move", () => {
       await expectCode(moveTo(B, "ask_b"), "NOT_HOLDER");
       await expectCode(moveTo(A, "ask_b", claimSeq - 1), "CLAIM_LOST");
       expect(await moveTo(A, "ask_b")).toMatchObject({
-        state: "ask_b",
         category: "waiting",
+        state: "ask_b",
       });
       expect(await moveTo(A, "wait_free")).toMatchObject({
-        state: "wait_free",
         category: "waiting",
+        state: "wait_free",
       });
-      expect((await ticketOf(t, ticketId)).waitingOn).toBe("requester");
+      const stored2 = await ticketOf(t, ticketId);
+      expect(stored2.waitingOn).toBe("requester");
     });
   });
 });
+
+const tick = () => vi.advanceTimersByTime(1000);
 
 describe("claim", () => {
   test("of two claims on one ticket the first wins and the second gets TAKEN", async () => {
     const t = await ready();
     const ticketId = await openPeople(t);
-    const first = await t.run((ctx) => lab.claim(ctx, { ticketId, actor: A }));
-    const second = await t.run((ctx) => lab.claim(ctx, { ticketId, actor: B }));
+    const first = await t.run((ctx) => lab.claim(ctx, { actor: A, ticketId }));
+    const second = await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId }));
     expect(first).toMatchObject({
-      ok: true,
-      ticketId,
       claimSeq: 1,
+      ok: true,
       state: "working",
+      ticketId,
     });
     expect(second).toEqual({ ok: false, reason: "TAKEN", ticketId });
     expect(await ticketOf(t, ticketId)).toMatchObject({
       assigneeRef: A.ref,
-      claimSeq: 1,
       category: "started",
+      claimSeq: 1,
     });
   });
 
   test("a ticket waiting on its requester is still held, so another claim gets TAKEN", async () => {
     const t = await ready();
     const ticketId = await t.run((ctx) =>
-      lab.open(ctx, { queue: "humans", actor: REQ, title: "help" }),
+      lab.open(ctx, { actor: REQ, queue: "humans", title: "help" }),
     );
     const { claimSeq } = await claimOk(t, ticketId, A);
     await t.run((ctx) =>
       lab.requestInput(ctx, {
-        ticketId,
         actor: A,
-        claimSeq,
         body: "which order?",
+        claimSeq,
+        ticketId,
       }),
     );
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: B })),
+      await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId })),
     ).toEqual({ ok: false, reason: "TAKEN", ticketId });
   });
 
@@ -2232,14 +2329,14 @@ describe("claim", () => {
     const blocker = await openPeople(t, "first");
     const blocked = await t.run((ctx) =>
       lab.open(ctx, {
-        queue: "people",
         actor: REQ,
-        title: "second",
         blockedBy: [blocker],
+        queue: "people",
+        title: "second",
       }),
     );
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId: blocked, actor: B })),
+      await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId: blocked })),
     ).toEqual({
       ok: false,
       reason: "BLOCKED",
@@ -2248,32 +2345,32 @@ describe("claim", () => {
     const { claimSeq } = await claimOk(t, blocker, A);
     await t.run((ctx) =>
       lab.resolve(ctx, {
-        ticketId: blocker,
         actor: A,
         claimSeq,
         resolution: "completed",
+        ticketId: blocker,
       }),
     );
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId: blocked, actor: B })),
+      await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId: blocked })),
     ).toMatchObject({ ok: true, ticketId: blocked });
   });
 
   test("claim next skips a blocked ticket and returns the unblocked one", async () => {
     const t = await ready();
-    const blocker = await openPeople(t, "blocker", REQ, 4);
+    const blocker = await openPeople(t, "blocker", { actor: REQ, priority: 4 });
     vi.advanceTimersByTime(1000);
     await t.run((ctx) =>
       lab.open(ctx, {
-        queue: "people",
         actor: REQ,
-        title: "blocked",
-        priority: 0,
         blockedBy: [blocker],
+        priority: 0,
+        queue: "people",
+        title: "blocked",
       }),
     );
     const next = await t.run((ctx) =>
-      lab.claim(ctx, { queue: "people", actor: B }),
+      lab.claim(ctx, { actor: B, queue: "people" }),
     );
     expect(next).toMatchObject({ ok: true, ticketId: blocker });
   });
@@ -2282,20 +2379,20 @@ describe("claim", () => {
     const t = await ready();
     const ticketId = await openPeople(t);
     await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: B }),
+      lab.assign(ctx, { actor: LEAD, assignee: B, ticketId }),
     );
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, ticketId })),
     ).toEqual({ ok: false, reason: "RESERVED", ticketId });
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: B })),
+      await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId })),
     ).toMatchObject({ ok: true, ticketId });
   });
 
   test("claim next in an empty queue gets EMPTY", async () => {
     const t = await ready();
     expect(
-      await t.run((ctx) => lab.claim(ctx, { queue: "people", actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, queue: "people" })),
     ).toEqual({ ok: false, reason: "EMPTY" });
   });
 
@@ -2305,18 +2402,18 @@ describe("claim", () => {
     const blocker = await openProj(t, "blocker", { to: "backlog" });
     await t.run((ctx) =>
       lab.open(ctx, {
-        queue: "proj",
         actor: REQ,
-        title: "blocked",
         blockedBy: [blocker],
+        queue: "proj",
+        title: "blocked",
       }),
     );
     const reserved = await openProj(t, "reserved");
     await t.run((ctx) =>
-      lab.assign(ctx, { ticketId: reserved, actor: LEAD, assignee: B }),
+      lab.assign(ctx, { actor: LEAD, assignee: B, ticketId: reserved }),
     );
     expect(
-      await t.run((ctx) => lab.claim(ctx, { queue: "proj", actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, queue: "proj" })),
     ).toEqual({ ok: false, reason: "EMPTY" });
   });
 
@@ -2324,15 +2421,15 @@ describe("claim", () => {
     const t = await ready();
     const ticketId = await openProj(t, "idea", { to: "backlog" });
     expect(
-      await t.run((ctx) => lab.claim(ctx, { queue: "proj", actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, queue: "proj" })),
     ).toEqual({ ok: false, reason: "EMPTY" });
-    await t.run((ctx) => lab.move(ctx, { ticketId, actor: LEAD, to: "todo" }));
+    await t.run((ctx) => lab.move(ctx, { actor: LEAD, ticketId, to: "todo" }));
     expect(
-      await t.run((ctx) => lab.claim(ctx, { queue: "proj", actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, queue: "proj" })),
     ).toMatchObject({
       ok: true,
-      ticketId,
       state: "in_progress",
+      ticketId,
     });
   });
 
@@ -2340,7 +2437,7 @@ describe("claim", () => {
     const t = await ready();
     const ticketId = await openProj(t, "idea", { to: "backlog" });
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, ticketId })),
     ).toEqual({ ok: false, reason: "NOT_CLAIMABLE", ticketId });
   });
 
@@ -2350,23 +2447,23 @@ describe("claim", () => {
     const { claimSeq } = await claimOk(t, finished, A);
     await t.run((ctx) =>
       lab.resolve(ctx, {
-        ticketId: finished,
         actor: A,
         claimSeq,
         resolution: "completed",
+        ticketId: finished,
       }),
     );
     const called = await openPeople(t, "called off");
-    await t.run((ctx) => lab.cancel(ctx, { ticketId: called, actor: REQ }));
+    await t.run((ctx) => lab.cancel(ctx, { actor: REQ, ticketId: called }));
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId: finished, actor: B })),
+      await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId: finished })),
     ).toEqual({
       ok: false,
       reason: "NOT_CLAIMABLE",
       ticketId: finished,
     });
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId: called, actor: B })),
+      await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId: called })),
     ).toEqual({
       ok: false,
       reason: "NOT_CLAIMABLE",
@@ -2407,49 +2504,51 @@ describe("claim", () => {
     const t = await ready();
     const ticketId = await openProj(t, "work");
     await expectCode(
-      t.run((ctx) => lab.claim(ctx, { ticketId, actor: A, queue: "people" })),
+      t.run((ctx) => lab.claim(ctx, { actor: A, queue: "people", ticketId })),
       "WRONG_QUEUE",
     );
   });
 
   test("claim next returns the caller's reserved tickets first, never another party's, then unassigned ones by priority and age", async () => {
     const t = await ready();
-    const tick = () => vi.advanceTimersByTime(1000);
-    const u1 = await openPeople(t, "u1", REQ, 2);
+    const u1 = await openPeople(t, "u1", { actor: REQ, priority: 2 });
     tick();
-    const u2 = await openPeople(t, "u2", REQ, 0);
+    const u2 = await openPeople(t, "u2", { actor: REQ, priority: 0 });
     tick();
-    const u3 = await openPeople(t, "u3", REQ, 2);
+    const u3 = await openPeople(t, "u3", { actor: REQ, priority: 2 });
     tick();
-    const reservedForA = await openPeople(t, "rA", REQ, 4);
+    const reservedForA = await openPeople(t, "rA", { actor: REQ, priority: 4 });
     tick();
-    const urgentForA = await openPeople(t, "rA-urgent", REQ, 1);
+    const urgentForA = await openPeople(t, "rA-urgent", {
+      actor: REQ,
+      priority: 1,
+    });
     tick();
-    const reservedForB = await openPeople(t, "rB", REQ, 0);
+    const reservedForB = await openPeople(t, "rB", { actor: REQ, priority: 0 });
     await t.run((ctx) =>
-      lab.assign(ctx, { ticketId: reservedForA, actor: LEAD, assignee: A }),
+      lab.assign(ctx, { actor: LEAD, assignee: A, ticketId: reservedForA }),
     );
     await t.run((ctx) =>
-      lab.assign(ctx, { ticketId: urgentForA, actor: LEAD, assignee: A }),
+      lab.assign(ctx, { actor: LEAD, assignee: A, ticketId: urgentForA }),
     );
     await t.run((ctx) =>
-      lab.assign(ctx, { ticketId: reservedForB, actor: LEAD, assignee: B }),
+      lab.assign(ctx, { actor: LEAD, assignee: B, ticketId: reservedForB }),
     );
 
     const order: string[] = [];
-    for (let i = 0; i < 5; i += 1) {
+    await times(5, async () => {
       const next = await t.run((ctx) =>
-        lab.claim(ctx, { queue: "people", actor: A }),
+        lab.claim(ctx, { actor: A, queue: "people" }),
       );
       if (!next.ok) throw new Error(`claim next lost with ${next.reason}`);
       order.push(next.ticketId);
-    }
+    });
     expect(order).toEqual([urgentForA, reservedForA, u2, u1, u3]);
     expect(
-      await t.run((ctx) => lab.claim(ctx, { queue: "people", actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, queue: "people" })),
     ).toEqual({ ok: false, reason: "EMPTY" });
     expect(
-      await t.run((ctx) => lab.claim(ctx, { queue: "people", actor: B })),
+      await t.run((ctx) => lab.claim(ctx, { actor: B, queue: "people" })),
     ).toMatchObject({
       ok: true,
       ticketId: reservedForB,
@@ -2461,20 +2560,20 @@ describe("claim", () => {
     const byId = await openProj(t, "by id");
     const next = await openProj(t, "next");
     const direct = await t.run((ctx) =>
-      lab.claim(ctx, { ticketId: byId, actor: A, to: "in_review" }),
+      lab.claim(ctx, { actor: A, ticketId: byId, to: "in_review" }),
     );
     expect(direct).toMatchObject({ ok: true, state: "in_review" });
     const viaNext = await t.run((ctx) =>
-      lab.claim(ctx, { queue: "proj", actor: A, to: "in_review" }),
+      lab.claim(ctx, { actor: A, queue: "proj", to: "in_review" }),
     );
     expect(viaNext).toMatchObject({
       ok: true,
-      ticketId: next,
       state: "in_review",
+      ticketId: next,
     });
     expect(await ticketOf(t, byId)).toMatchObject({
-      state: "in_review",
       category: "started",
+      state: "in_review",
     });
   });
 
@@ -2482,7 +2581,7 @@ describe("claim", () => {
     const t = await ready();
     const ticketId = await openProj(t, "work");
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, ticketId })),
     ).toMatchObject({ ok: true, state: "in_progress" });
   });
 
@@ -2490,11 +2589,11 @@ describe("claim", () => {
     const t = await ready();
     const ticketId = await openProj(t, "work");
     await expectCode(
-      t.run((ctx) => lab.claim(ctx, { ticketId, actor: A, to: "done" })),
+      t.run((ctx) => lab.claim(ctx, { actor: A, ticketId, to: "done" })),
       "INVALID_TARGET",
     );
     await expectCode(
-      t.run((ctx) => lab.claim(ctx, { ticketId, actor: A, to: "todo" })),
+      t.run((ctx) => lab.claim(ctx, { actor: A, ticketId, to: "todo" })),
       "INVALID_TARGET",
     );
     expect(await ticketOf(t, ticketId)).toMatchObject({
@@ -2508,7 +2607,7 @@ describe("claim", () => {
     const ticketId = await openProj(t, "work");
     await expectCode(
       t.run((ctx) =>
-        ctx.runMutation(mutations.claim, { ticketId, actor: A, to: "ghost" }),
+        ctx.runMutation(mutations.claim, { actor: A, ticketId, to: "ghost" }),
       ),
       "UNKNOWN_STATE",
     );
@@ -2521,7 +2620,7 @@ describe("lease on (agent queue)", () => {
     const ticketId = await openAgent(t);
     const start = Date.now();
     const claim = await claimOk(t, ticketId, A);
-    expect(claim).toMatchObject({ ticketId, claimSeq: 1, state: "working" });
+    expect(claim).toMatchObject({ claimSeq: 1, state: "working", ticketId });
     expectNear(claim.leaseExpiresAt, start + 5 * MINUTE);
   });
 
@@ -2532,7 +2631,7 @@ describe("lease on (agent queue)", () => {
     await drain(t, 4 * MINUTE);
     const start = Date.now();
     const renewed = await t.run((ctx) =>
-      lab.renew(ctx, { ticketId, actor: A, claimSeq }),
+      lab.renew(ctx, { actor: A, claimSeq, ticketId }),
     );
     expectNear(renewed.expiresAt ?? undefined, start + 5 * MINUTE);
     const detail = await t.run((ctx) => lab.get(ctx, { ticketId }));
@@ -2544,7 +2643,7 @@ describe("lease on (agent queue)", () => {
     const ticketId = await openAgent(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
     await expectCode(
-      t.run((ctx) => lab.renew(ctx, { ticketId, actor: B, claimSeq })),
+      t.run((ctx) => lab.renew(ctx, { actor: B, claimSeq, ticketId })),
       "NOT_HOLDER",
     );
   });
@@ -2556,11 +2655,11 @@ describe("lease on (agent queue)", () => {
     await drain(t, 5 * MINUTE + 1000);
     const back = await ticketOf(t, ticketId);
     expect(back).toMatchObject({
-      queue: "agent",
-      state: "open",
       category: "unstarted",
       claimSeq: claimSeq + 1,
       leaseExpiryCount: 1,
+      queue: "agent",
+      state: "open",
     });
     expect(back.assigneeRef).toBeUndefined();
     const detail = await t.run((ctx) => lab.get(ctx, { ticketId }));
@@ -2572,21 +2671,22 @@ describe("lease on (agent queue)", () => {
       "lease_expired",
     ]);
     expect(history[2]).toMatchObject({
-      actorRef: SYSTEM_REF,
       actorKind: "system",
+      actorRef: SYSTEM_REF,
+      fromAssigneeRef: A.ref,
       fromCategory: "started",
       toCategory: "unstarted",
-      fromAssigneeRef: A.ref,
     });
-    const sent = (await events(t)).filter((e) => e.ticketId === ticketId);
+    const sent2 = await events(t);
+    const sent = sent2.filter((e) => e.ticketId === ticketId);
     expect(sent.map((e) => e.type)).toEqual([
       "opened",
       "claimed",
       "lease_expired",
     ]);
     expect(sent[2]).toMatchObject({
-      category: "unstarted",
       actorRef: SYSTEM_REF,
+      category: "unstarted",
     });
   });
 
@@ -2609,18 +2709,18 @@ describe("lease on (agent queue)", () => {
     const ticketId = await openAgent(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
     await drain(t, 4 * MINUTE);
-    await t.run((ctx) => lab.renew(ctx, { ticketId, actor: A, claimSeq }));
+    await t.run((ctx) => lab.renew(ctx, { actor: A, claimSeq, ticketId }));
 
     await drain(t, MINUTE + 1000);
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      category: "started",
       assigneeRef: A.ref,
+      category: "started",
       leaseExpiryCount: 0,
     });
     await drain(t, 3 * MINUTE);
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      category: "started",
       assigneeRef: A.ref,
+      category: "started",
       leaseExpiryCount: 0,
     });
     await drain(t, 2 * MINUTE);
@@ -2637,9 +2737,10 @@ describe("lease on (agent queue)", () => {
       const ticketId = await openAgent(t);
       const { claimSeq } = await claimOk(t, ticketId, A);
       await drain(t, 5 * MINUTE + 1000);
-      expect((await ticketOf(t, ticketId)).category).toBe("unstarted");
+      const stored = await ticketOf(t, ticketId);
+      expect(stored.category).toBe("unstarted");
       await expectCode(
-        write(t, { ticketId, actor: A, claimSeq }),
+        write(t, { actor: A, claimSeq, ticketId }),
         "CLAIM_LOST",
       );
     },
@@ -2654,7 +2755,7 @@ describe("lease on (agent queue)", () => {
       await drain(t, 5 * MINUTE + 1000);
       await claimOk(t, ticketId, B);
       await expectCode(
-        write(t, { ticketId, actor: A, claimSeq }),
+        write(t, { actor: A, claimSeq, ticketId }),
         "CLAIM_LOST",
       );
     },
@@ -2667,11 +2768,11 @@ describe("lease on (agent queue)", () => {
     await drain(t, 5 * MINUTE + 1000);
     const fresh = await claimOk(t, ticketId, B);
     await expectCode(
-      t.run((ctx) => lab.renew(ctx, { ticketId, actor: A, claimSeq: stale })),
+      t.run((ctx) => lab.renew(ctx, { actor: A, claimSeq: stale, ticketId })),
       "CLAIM_LOST",
     );
     const renewed = await t.run((ctx) =>
-      lab.renew(ctx, { ticketId, actor: B, claimSeq: fresh.claimSeq }),
+      lab.renew(ctx, { actor: B, claimSeq: fresh.claimSeq, ticketId }),
     );
     expect(renewed.expiresAt).toBeGreaterThan(Date.now());
   });
@@ -2684,12 +2785,12 @@ describe("lease on (agent queue)", () => {
       const { claimSeq } = await claimOk(t, ticketId, A);
       jump(5 * MINUTE + 1000);
       await expectCode(
-        write(t, { ticketId, actor: A, claimSeq }),
+        write(t, { actor: A, claimSeq, ticketId }),
         "CLAIM_LOST",
       );
       expect(await ticketOf(t, ticketId)).toMatchObject({
-        category: "started",
         assigneeRef: A.ref,
+        category: "started",
         claimSeq,
       });
     },
@@ -2714,36 +2815,37 @@ describe("lease on (agent queue)", () => {
       await claimOk(t, ticketId, actor);
       await drain(t, 5 * MINUTE + 1000);
       expect(await ticketOf(t, ticketId)).toMatchObject({
-        queue: "agent",
         category: "unstarted",
+        queue: "agent",
       });
     }
-    expect((await ticketOf(t, ticketId)).leaseExpiryCount).toBe(2);
+    const stored = await ticketOf(t, ticketId);
+    expect(stored.leaseExpiryCount).toBe(2);
 
     const { claimSeq } = await claimOk(t, ticketId, C);
     await drain(t, 5 * MINUTE + 1000);
     const escalated = await ticketOf(t, ticketId);
     expect(escalated).toMatchObject({
-      queue: "humans",
-      state: "new",
       category: "unstarted",
+      claimSeq: claimSeq + 1,
       leaseExpiryCount: 3,
       priority: 1,
-      claimSeq: claimSeq + 1,
+      queue: "humans",
+      state: "new",
     });
     expect(escalated.assigneeRef).toBeUndefined();
     expect(escalated.escalatedAt).toBeDefined();
     const history = await transitionsOf(t, ticketId);
     expect(history.at(-1)).toMatchObject({
-      type: "escalated",
       actorRef: SYSTEM_REF,
       fromQueue: "agent",
-      toQueue: "humans",
       reason: expect.stringContaining("lease expired"),
+      toQueue: "humans",
+      type: "escalated",
     });
     expect(history.filter((h) => h.type === "lease_expired")).toHaveLength(2);
     await expectCode(
-      t.run((ctx) => lab.renew(ctx, { ticketId, actor: C, claimSeq })),
+      t.run((ctx) => lab.renew(ctx, { actor: C, claimSeq, ticketId })),
       "CLAIM_LOST",
     );
   });
@@ -2760,9 +2862,9 @@ describe("lease on (agent queue)", () => {
     expect(claim.leaseExpiresAt).toBeUndefined();
     await drain(t, 30 * DAY);
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      queue: "humans",
-      category: "started",
       assigneeRef: LEAD.ref,
+      category: "started",
+      queue: "humans",
     });
   });
 
@@ -2772,15 +2874,15 @@ describe("lease on (agent queue)", () => {
     });
     const t = await readyWith(solo);
     const ticketId = await t.run((ctx) =>
-      solo.open(ctx, { queue: "solo", actor: REQ, title: "x" }),
+      solo.open(ctx, { actor: REQ, queue: "solo", title: "x" }),
     );
     for (const expected of [1, 2]) {
       await claimOk(t, ticketId, A);
       await drain(t, MINUTE + 1000);
       expect(await ticketOf(t, ticketId)).toMatchObject({
-        queue: "solo",
         category: "unstarted",
         leaseExpiryCount: expected,
+        queue: "solo",
       });
     }
   });
@@ -2791,17 +2893,17 @@ describe("lease on (agent queue)", () => {
     const first = await claimOk(t, ticketId, A);
     await drain(t, MINUTE);
     await t.run((ctx) =>
-      lab.release(ctx, { ticketId, actor: A, claimSeq: first.claimSeq }),
+      lab.release(ctx, { actor: A, claimSeq: first.claimSeq, ticketId }),
     );
     const second = await claimOk(t, ticketId, B);
     expect(second.claimSeq).toBe(3);
 
     await drain(t, 4 * MINUTE + 1000);
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      category: "started",
       assigneeRef: B.ref,
-      leaseExpiryCount: 0,
+      category: "started",
       claimSeq: 3,
+      leaseExpiryCount: 0,
     });
     await drain(t, 2 * MINUTE);
     expect(await ticketOf(t, ticketId)).toMatchObject({
@@ -2814,10 +2916,9 @@ describe("lease on (agent queue)", () => {
     const t = await ready();
     const ticketId = await openAgent(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
-    await t.run((ctx) => lab.release(ctx, { ticketId, actor: A, claimSeq }));
-    expect(
-      (await t.run((ctx) => lab.get(ctx, { ticketId })))?.leaseExpiresAt,
-    ).toBeUndefined();
+    await t.run((ctx) => lab.release(ctx, { actor: A, claimSeq, ticketId }));
+    const result = await t.run((ctx) => lab.get(ctx, { ticketId }));
+    expect(result?.leaseExpiresAt).toBeUndefined();
     await drain(t, 10 * MINUTE);
     expect(await ticketOf(t, ticketId)).toMatchObject({
       category: "unstarted",
@@ -2832,7 +2933,7 @@ describe("lease on (agent queue)", () => {
     await drain(t, 4 * MINUTE);
     const start = Date.now();
     const result = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: B }),
+      lab.assign(ctx, { actor: LEAD, assignee: B, ticketId }),
     );
     expect(result).toMatchObject({
       category: "started",
@@ -2847,13 +2948,13 @@ describe("lease on (agent queue)", () => {
 
     await drain(t, 2 * MINUTE);
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      category: "started",
       assigneeRef: B.ref,
+      category: "started",
       leaseExpiryCount: 0,
     });
     await expectCode(
       t.run((ctx) =>
-        lab.renew(ctx, { ticketId, actor: A, claimSeq: first.claimSeq }),
+        lab.renew(ctx, { actor: A, claimSeq: first.claimSeq, ticketId }),
       ),
       "CLAIM_LOST",
     );
@@ -2873,12 +2974,11 @@ describe("lease off (people queue), assign and release", () => {
     expect(claim.leaseExpiresAt).toBeUndefined();
     expect(
       await t.run((ctx) =>
-        lab.renew(ctx, { ticketId, actor: A, claimSeq: claim.claimSeq }),
+        lab.renew(ctx, { actor: A, claimSeq: claim.claimSeq, ticketId }),
       ),
     ).toEqual({ expiresAt: null });
-    expect(
-      (await t.run((ctx) => lab.get(ctx, { ticketId })))?.leaseExpiresAt,
-    ).toBeUndefined();
+    const result = await t.run((ctx) => lab.get(ctx, { ticketId }));
+    expect(result?.leaseExpiresAt).toBeUndefined();
   });
 
   test("the fence stays on without a lease: renew with an old claimSeq gets CLAIM_LOST and by a stranger NOT_HOLDER", async () => {
@@ -2887,12 +2987,12 @@ describe("lease off (people queue), assign and release", () => {
     const { claimSeq } = await claimOk(t, ticketId, A);
     await expectCode(
       t.run((ctx) =>
-        lab.renew(ctx, { ticketId, actor: A, claimSeq: claimSeq - 1 }),
+        lab.renew(ctx, { actor: A, claimSeq: claimSeq - 1, ticketId }),
       ),
       "CLAIM_LOST",
     );
     await expectCode(
-      t.run((ctx) => lab.renew(ctx, { ticketId, actor: B, claimSeq })),
+      t.run((ctx) => lab.renew(ctx, { actor: B, claimSeq, ticketId })),
       "NOT_HOLDER",
     );
   });
@@ -2903,8 +3003,8 @@ describe("lease off (people queue), assign and release", () => {
     const { claimSeq } = await claimOk(t, ticketId, A);
     await drain(t, 30 * DAY);
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      category: "started",
       assigneeRef: A.ref,
+      category: "started",
       claimSeq,
       leaseExpiryCount: 0,
     });
@@ -2912,10 +3012,10 @@ describe("lease off (people queue), assign and release", () => {
     expect(history.map((h) => h.type)).toEqual(["opened", "claimed"]);
     const done = await t.run((ctx) =>
       lab.resolve(ctx, {
-        ticketId,
         actor: A,
         claimSeq,
         resolution: "completed",
+        ticketId,
       }),
     );
     expect(done).toMatchObject({ category: "done" });
@@ -2928,14 +3028,14 @@ describe("lease off (people queue), assign and release", () => {
       const ticketId = await openPeople(t);
       const { claimSeq } = await claimOk(t, ticketId, A);
       const assigned = await t.run((ctx) =>
-        lab.assign(ctx, { ticketId, actor: LEAD, assignee: B }),
+        lab.assign(ctx, { actor: LEAD, assignee: B, ticketId }),
       );
       expect(assigned).toMatchObject({
         category: "started",
         claimSeq: claimSeq + 1,
       });
       await expectCode(
-        write(t, { ticketId, actor: A, claimSeq }),
+        write(t, { actor: A, claimSeq, ticketId }),
         "CLAIM_LOST",
       );
       expect(await ticketOf(t, ticketId)).toMatchObject({
@@ -2950,14 +3050,14 @@ describe("lease off (people queue), assign and release", () => {
     const ticketId = await openPeople(t);
     await claimOk(t, ticketId, A);
     const assigned = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: B }),
+      lab.assign(ctx, { actor: LEAD, assignee: B, ticketId }),
     );
     const done = await t.run((ctx) =>
       lab.resolve(ctx, {
-        ticketId,
         actor: B,
         claimSeq: assigned.claimSeq,
         resolution: "completed",
+        ticketId,
       }),
     );
     expect(done.category).toBe("done");
@@ -2967,21 +3067,21 @@ describe("lease off (people queue), assign and release", () => {
     const t = await ready();
     const ticketId = await openPeople(t);
     const reserved = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: B }),
+      lab.assign(ctx, { actor: LEAD, assignee: B, ticketId }),
     );
     expect(reserved).toEqual({
-      queue: "people",
-      state: "open",
       category: "unstarted",
       claimSeq: 1,
+      queue: "people",
+      state: "open",
     });
     expect(await ticketOf(t, ticketId)).toMatchObject({
-      assigneeRef: B.ref,
       assigneeKind: "agent",
+      assigneeRef: B.ref,
       category: "unstarted",
     });
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, ticketId })),
     ).toEqual({ ok: false, reason: "RESERVED", ticketId });
     const claim = await claimOk(t, ticketId, B);
     expect(claim.claimSeq).toBeGreaterThan(reserved.claimSeq);
@@ -2992,9 +3092,9 @@ describe("lease off (people queue), assign and release", () => {
     });
     const history = await transitionsOf(t, ticketId);
     expect(history[1]).toMatchObject({
-      type: "assigned",
       actorRef: LEAD.ref,
       toAssigneeRef: B.ref,
+      type: "assigned",
     });
   });
 
@@ -3002,18 +3102,19 @@ describe("lease off (people queue), assign and release", () => {
     const t = await ready();
     const ticketId = await openPeople(t);
     const toB = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: B }),
+      lab.assign(ctx, { actor: LEAD, assignee: B, ticketId }),
     );
     const toC = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: C }),
+      lab.assign(ctx, { actor: LEAD, assignee: C, ticketId }),
     );
     const cleared = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: null }),
+      lab.assign(ctx, { actor: LEAD, assignee: null, ticketId }),
     );
     expect([toB.claimSeq, toC.claimSeq, cleared.claimSeq]).toEqual([1, 2, 3]);
-    expect((await ticketOf(t, ticketId)).assigneeRef).toBeUndefined();
+    const stored = await ticketOf(t, ticketId);
+    expect(stored.assigneeRef).toBeUndefined();
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: A })),
+      await t.run((ctx) => lab.claim(ctx, { actor: A, ticketId })),
     ).toMatchObject({ ok: true });
   });
 
@@ -3023,23 +3124,24 @@ describe("lease off (people queue), assign and release", () => {
     await claimOk(t, ticketId, A);
     await expectCode(
       t.run((ctx) =>
-        lab.assign(ctx, { ticketId, actor: LEAD, assignee: null }),
+        lab.assign(ctx, { actor: LEAD, assignee: null, ticketId }),
       ),
       "HOLDER_REQUIRED",
     );
-    expect((await ticketOf(t, ticketId)).assigneeRef).toBe(A.ref);
+    const stored = await ticketOf(t, ticketId);
+    expect(stored.assigneeRef).toBe(A.ref);
   });
 
   test("assign null on a waiting ticket gets HOLDER_REQUIRED", async () => {
     const t = await ready();
     const ticketId = await t.run((ctx) =>
-      lab.open(ctx, { queue: "humans", actor: REQ, title: "help" }),
+      lab.open(ctx, { actor: REQ, queue: "humans", title: "help" }),
     );
     const { claimSeq } = await claimOk(t, ticketId, A);
-    await t.run((ctx) => lab.hold(ctx, { ticketId, actor: A, claimSeq }));
+    await t.run((ctx) => lab.hold(ctx, { actor: A, claimSeq, ticketId }));
     await expectCode(
       t.run((ctx) =>
-        lab.assign(ctx, { ticketId, actor: LEAD, assignee: null }),
+        lab.assign(ctx, { actor: LEAD, assignee: null, ticketId }),
       ),
       "HOLDER_REQUIRED",
     );
@@ -3051,7 +3153,7 @@ describe("lease off (people queue), assign and release", () => {
     const { claimSeq } = await claimOk(t, ticketId, A);
     const before = await ticketOf(t, ticketId);
     const result = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: A }),
+      lab.assign(ctx, { actor: LEAD, assignee: A, ticketId }),
     );
     expect(result).toMatchObject({ category: "started", claimSeq });
     expect(await ticketOf(t, ticketId)).toEqual(before);
@@ -3062,7 +3164,7 @@ describe("lease off (people queue), assign and release", () => {
     const t = await ready();
     const ticketId = await openPeople(t);
     const result = await t.run((ctx) =>
-      lab.assign(ctx, { ticketId, actor: LEAD, assignee: null }),
+      lab.assign(ctx, { actor: LEAD, assignee: null, ticketId }),
     );
     expect(result).toMatchObject({ category: "unstarted", claimSeq: 0 });
     expect(await transitionsOf(t, ticketId)).toHaveLength(1);
@@ -3074,14 +3176,14 @@ describe("lease off (people queue), assign and release", () => {
     const { claimSeq } = await claimOk(t, ticketId, A);
     await t.run((ctx) =>
       lab.resolve(ctx, {
-        ticketId,
         actor: A,
         claimSeq,
         resolution: "completed",
+        ticketId,
       }),
     );
     await expectCode(
-      t.run((ctx) => lab.assign(ctx, { ticketId, actor: LEAD, assignee: B })),
+      t.run((ctx) => lab.assign(ctx, { actor: LEAD, assignee: B, ticketId })),
       "INVALID_MOVE",
     );
   });
@@ -3091,26 +3193,26 @@ describe("lease off (people queue), assign and release", () => {
     const ticketId = await openPeople(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
     const result = await t.run((ctx) =>
-      lab.release(ctx, { ticketId, actor: A, claimSeq, reason: "out of time" }),
+      lab.release(ctx, { actor: A, claimSeq, reason: "out of time", ticketId }),
     );
     expect(result).toEqual({
-      queue: "people",
-      state: "open",
       category: "unstarted",
       claimSeq: claimSeq + 1,
+      queue: "people",
+      state: "open",
     });
     const ticket = await ticketOf(t, ticketId);
     expect(ticket.assigneeRef).toBeUndefined();
     const history = await transitionsOf(t, ticketId);
     expect(history.at(-1)).toMatchObject({
-      type: "released",
       actorRef: A.ref,
-      reason: "out of time",
       fromAssigneeRef: A.ref,
+      reason: "out of time",
+      type: "released",
     });
     expect(
-      await t.run((ctx) => lab.claim(ctx, { ticketId, actor: B })),
-    ).toMatchObject({ ok: true, claimSeq: claimSeq + 2 });
+      await t.run((ctx) => lab.claim(ctx, { actor: B, ticketId })),
+    ).toMatchObject({ claimSeq: claimSeq + 2, ok: true });
   });
 
   test("a trusted release works without the claimSeq and the old holder's claim is gone", async () => {
@@ -3118,15 +3220,16 @@ describe("lease off (people queue), assign and release", () => {
     const ticketId = await openPeople(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
     const result = await t.run((ctx) =>
-      lab.release(ctx, { ticketId, actor: LEAD, trusted: true }),
+      lab.release(ctx, { actor: LEAD, ticketId, trusted: true }),
     );
     expect(result).toMatchObject({
       category: "unstarted",
       claimSeq: claimSeq + 1,
     });
-    expect((await ticketOf(t, ticketId)).assigneeRef).toBeUndefined();
+    const stored = await ticketOf(t, ticketId);
+    expect(stored.assigneeRef).toBeUndefined();
     await expectCode(
-      t.run((ctx) => lab.renew(ctx, { ticketId, actor: A, claimSeq })),
+      t.run((ctx) => lab.renew(ctx, { actor: A, claimSeq, ticketId })),
       "CLAIM_LOST",
     );
   });
@@ -3136,10 +3239,11 @@ describe("lease off (people queue), assign and release", () => {
     const ticketId = await openPeople(t);
     await claimOk(t, ticketId, A);
     await expectCode(
-      t.run((ctx) => lab.release(ctx, { ticketId, actor: A })),
+      t.run((ctx) => lab.release(ctx, { actor: A, ticketId })),
       "INVALID_ARGUMENT",
     );
-    expect((await ticketOf(t, ticketId)).assigneeRef).toBe(A.ref);
+    const stored = await ticketOf(t, ticketId);
+    expect(stored.assigneeRef).toBe(A.ref);
   });
 
   test("a release by another party gets NOT_HOLDER and with an old claimSeq CLAIM_LOST", async () => {
@@ -3147,12 +3251,12 @@ describe("lease off (people queue), assign and release", () => {
     const ticketId = await openPeople(t);
     const { claimSeq } = await claimOk(t, ticketId, A);
     await expectCode(
-      t.run((ctx) => lab.release(ctx, { ticketId, actor: B, claimSeq })),
+      t.run((ctx) => lab.release(ctx, { actor: B, claimSeq, ticketId })),
       "NOT_HOLDER",
     );
     await expectCode(
       t.run((ctx) =>
-        lab.release(ctx, { ticketId, actor: A, claimSeq: claimSeq - 1 }),
+        lab.release(ctx, { actor: A, claimSeq: claimSeq - 1, ticketId }),
       ),
       "CLAIM_LOST",
     );
@@ -3163,7 +3267,7 @@ describe("lease off (people queue), assign and release", () => {
     const ticketId = await openPeople(t);
     await expectCode(
       t.run((ctx) =>
-        lab.release(ctx, { ticketId, actor: LEAD, trusted: true }),
+        lab.release(ctx, { actor: LEAD, ticketId, trusted: true }),
       ),
       "INVALID_MOVE",
     );

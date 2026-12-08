@@ -405,7 +405,7 @@ export const refundFlow = mutation({
 });
 ```
 
-Pass `queue` to `requestInput`, `reply` and `resolve` when you send `fields` or `result`: it narrows their types to that queue, and a ticket in another queue throws `WRONG_QUEUE`. The same flow runs, split across calls, in [the example app](https://github.com/vllnt/convex-tickets/blob/main/example/convex/example.ts) and [its test](https://github.com/vllnt/convex-tickets/blob/main/example/convex/example.test.ts).
+Pass `queue` to `requestInput`, `reply` and `resolve` when you send `fields` or `result`: it narrows their types to that queue, and a ticket in another queue throws `WRONG_QUEUE`. The same flow runs, split across calls, in [the example app](https://github.com/vllnt/convex-tickets/tree/main/example/convex) and [its test](https://github.com/vllnt/convex-tickets/blob/main/example/convex/example.test.ts).
 
 ### Wake an agent from the host hook
 
@@ -630,7 +630,7 @@ test("a refund resolves with a typed result", async () => {
 });
 ```
 
-With fake timers, leases, due times, seals and hook calls run only when you advance them. The [example test harness](https://github.com/vllnt/convex-tickets/blob/main/example/convex/harness.helper.ts) shows a setup with `vi.useFakeTimers()` and a helper that runs scheduled hooks.
+With fake timers, leases, due times, seals and hook calls run only when you advance them. The [example test harness](https://github.com/vllnt/convex-tickets/blob/main/example/convex/harness_helper.ts) shows a setup with `vi.useFakeTimers()` and a helper that runs scheduled hooks.
 
 ## Security
 
